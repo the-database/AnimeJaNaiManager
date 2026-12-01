@@ -16,6 +16,7 @@ using FluentAvalonia.UI.Controls;
 using FluentAvalonia.UI.Windowing;
 using Material.Icons.Avalonia;
 using ReactiveUI;
+using ReactiveUI.Binding;
 using System;
 using System.Diagnostics;
 using System.IO;
