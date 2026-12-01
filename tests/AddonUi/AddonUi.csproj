@@ -10,6 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../AnimeJaNaiConfEditor/AnimeJaNaiConfEditor.csproj" />
-    <PackageReference Include="Avalonia.Headless" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Headless" Version="12.2.1" />
   </ItemGroup>
 </Project>

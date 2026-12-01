@@ -1,6 +1,7 @@
 ﻿using AnimeJaNaiConfEditor.Services;
 using Avalonia.Collections;
 using ReactiveUI;
+using ReactiveUI.Binding;
 using Salaros.Configuration;
 using System;
 using System.Collections.Generic;
