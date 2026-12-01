@@ -40,7 +40,7 @@
     <PackageReference Include="ReactiveUI.Avalonia" Version="12.1.6" />
     <PackageReference Include="Salaros.ConfigParser" Version="0.3.8" />
     <!-- WMI (Win32_VideoController / Win32_Processor) for benchmark-submission hardware info -->
-    <PackageReference Include="System.Management" Version="10.0.14" />
+    <PackageReference Include="System.Management" Version="11.0.0" />
   </ItemGroup>
 
 
