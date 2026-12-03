@@ -185,18 +185,19 @@ namespace AnimeJaNaiConfEditor.ViewModels
         public void RefreshComponentAwareness()
         {
             bool trtInstalled = TrtOnDisk();
-            // What CUDA can do here: the GPUs (from the component refresh), TensorRT, and libaji's
-            // built-in CUDA kernels. Unknown until the GPU report arrives: nothing is decided on that.
-            var state = Services.TensorRtGpus.State(ComponentManager.GpuNvidia, ComponentManager.NvidiaComputes,
-                ComponentManager.TensorRtTooOld.Count > 0, trtInstalled, CudaNativeOnDisk());
-            CudaState = state;
-            bool cudaUsable = state is Services.CudaState.Full or Services.CudaState.NativeOnly;
-            CudaSelectable = cudaUsable || state == Services.CudaState.Unknown;
-
             // TensorRT in the pack store looks missing while the store's folder is (an unplugged
             // drive), and until the store's location has been read. That isn't "not installed", so
             // the backend stays as it is. A copy with nothing in its store yet really is missing it.
             bool storeUnknownOrMissing = !trtInstalled && (_storageRead ? StorageMissing : StoreLocation.UsedBy(RootDir, DataDir));
+
+            // What CUDA can do here: the GPUs (from the component refresh), TensorRT, and libaji's
+            // built-in CUDA kernels. Unknown until the GPU report arrives: nothing is decided on that.
+            // TensorRT that only looks missing (above) counts as installed: not NativeOnly.
+            var state = Services.TensorRtGpus.State(ComponentManager.GpuNvidia, ComponentManager.NvidiaComputes,
+                ComponentManager.TensorRtTooOld.Count > 0, trtInstalled || storeUnknownOrMissing, CudaNativeOnDisk());
+            CudaState = state;
+            bool cudaUsable = state is Services.CudaState.Full or Services.CudaState.NativeOnly;
+            CudaSelectable = cudaUsable || state == Services.CudaState.Unknown;
             // whether the section shows depends on the GPU, which arrives with a component refresh
             this.RaisePropertyChanged(nameof(ShowStorage));
 
@@ -1339,7 +1340,10 @@ chain_2_rife=no";
                     animeJaNaiConf.SetTensorRtSelected();
                     break;
             }
-            animeJaNaiConf.EngineFallbackRtx = IsTensorRtRtx(backendValue);
+            // TensorRT-RTX, also while the automatic DirectML fallback stands in for it
+            animeJaNaiConf.EngineFallbackRtx = IsTensorRtRtx(backendValue) ||
+                (animeJaNaiConf.BackendAutoFallback && animeJaNaiConf.SelectedBackend != Backend.CUDA &&
+                 IsTensorRtRtx(parser.GetValue("global", "backend_auto_fallback_from", "")));
 
             if (int.TryParse(parser.GetValue("global", "default_slot", ""), out var defaultSlot))
             {
@@ -1687,6 +1691,12 @@ chain_2_rife=no";
             parser.SetValue("global", "config_version", CONFIG_VERSION.ToString());
             parser.SetValue("global", "backend", conf.BackendValue);
             parser.SetValue("global", "backend_auto_fallback", conf.BackendAutoFallback ? "yes" : "no");
+            // What the automatic fallback stands in for, when that isn't plain CUDA: switching back
+            // after a restart restores it. Only while the fallback is on.
+            if (conf.BackendAutoFallback && conf.EngineFallbackRtx && conf.SelectedBackend != Backend.CUDA)
+            {
+                parser.SetValue("global", "backend_auto_fallback_from", "TensorRT-RTX");
+            }
             parser.SetValue("global", "logging", conf.EnableLogging ? "yes" : "no");
             // Read by the mpv filter through libaji (aji_reuse_held_frames_for_config); absent => on.
             parser.SetValue("global", "reuse_held_frames", conf.ReuseHeldFrames ? "yes" : "no");

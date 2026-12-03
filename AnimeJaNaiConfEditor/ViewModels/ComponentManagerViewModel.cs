@@ -35,6 +35,11 @@ namespace AnimeJaNaiConfEditor.ViewModels
             set => this.RaiseAndSetIfChanged(ref _selected, value);
         }
 
+        // The TensorRT group: the runtime, its engine-builder kernel packs (trt-sm*, trt-ptx) and
+        // TensorRT-RTX. Turning TensorRT down turns down the whole group.
+        public static bool InTensorRtGroup(string name) =>
+            name.StartsWith("trt-", StringComparison.Ordinal) || name.StartsWith("trtrtx", StringComparison.Ordinal);
+
         public string SizeText => $"{Bytes / 1048576:N0} MB";
 
         public string StateText => Installed ? "installed" : "optional";
@@ -214,6 +219,19 @@ namespace AnimeJaNaiConfEditor.ViewModels
                 ApplyGpuReport(report);
                 bool cudaNativeGpu = report.Nvidia && Services.TensorRtGpus.NativeGpu(report.Computes);
 
+                // The packs the user turned down (`declined`; absent = false). TensorRT is one choice:
+                // a declined trt-runtime declines the whole TensorRT group, whichever packs carry the mark.
+                var declined = root.GetProperty("packs").EnumerateArray()
+                    .Where(e => e.TryGetProperty("declined", out var d) && d.ValueKind == JsonValueKind.True)
+                    .Select(e => e.GetProperty("name").GetString() ?? "")
+                    .ToHashSet();
+                if (declined.Contains("trt-runtime"))
+                {
+                    declined.UnionWith(root.GetProperty("packs").EnumerateArray()
+                        .Select(e => e.GetProperty("name").GetString() ?? "")
+                        .Where(ComponentItem.InTensorRtGroup));
+                }
+
                 Packs.Clear();
                 foreach (var e in root.GetProperty("packs").EnumerateArray())
                 {
@@ -227,7 +245,7 @@ namespace AnimeJaNaiConfEditor.ViewModels
                         Recommended = recommended,
                         Preselect = e.TryGetProperty("preselect", out var pre)
                             ? pre.GetBoolean() : installed || recommended,
-                        Declined = e.TryGetProperty("declined", out var dec) && dec.ValueKind == JsonValueKind.True,
+                        Declined = declined.Contains(e.GetProperty("name").GetString() ?? ""),
                         GpuName = report.Name,
                         CudaNativeGpu = cudaNativeGpu,
                     };

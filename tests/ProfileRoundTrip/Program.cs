@@ -95,14 +95,59 @@ try
             rtx.UserSelectTensorRt();
             if (BackendOf(rtx) != "TensorRT-RTX")
                 throw new Exception("Selecting CUDA again must keep TensorRT-RTX");
+            // the automatic fallback, saved and read back (a restart) before it switches back:
+            // backend_auto_fallback_from keeps TensorRT-RTX meanwhile
+            string Global(string file, string key) => new Salaros.Configuration.ConfigParser(file).GetValue("global", key, "");
+            string fallbackConf = Path.Combine(data, "backend-rtx-fallback.conf");
             rtx.BackendAutoFallback = true;
             rtx.SetDirectMlSelected();
-            if (BackendOf(rtx) != "DirectML")
-                throw new Exception("The automatic fallback writes DirectML");
-            rtx.BackendAutoFallback = false;
+            MainWindowViewModel.ParsedAnimeJaNaiConf(rtx)!.Save(fallbackConf);
+            if (Global(fallbackConf, "backend") != "DirectML" || Global(fallbackConf, "backend_auto_fallback") != "yes" ||
+                Global(fallbackConf, "backend_auto_fallback_from") != "TensorRT-RTX")
+                throw new Exception($"The automatic fallback from TensorRT-RTX must say so:\n{Text(fallbackConf)}");
+            rtx = vm.ReadAnimeJaNaiConf(fallbackConf);
+            if (!rtx.DirectMlSelected || !rtx.BackendAutoFallback || !rtx.EngineFallbackRtx)
+                throw new Exception("The automatic fallback from TensorRT-RTX must read back as one");
+            MainWindowViewModel.ParsedAnimeJaNaiConf(rtx)!.Save(fallbackConf); // a save while it stands
+            rtx = vm.ReadAnimeJaNaiConf(fallbackConf);
+            rtx.BackendAutoFallback = false; // what RefreshComponentAwareness does to switch back
             rtx.SetTensorRtSelected();
-            if (BackendOf(rtx) != "TensorRT-RTX")
-                throw new Exception($"Switching back from the automatic fallback must keep TensorRT-RTX, not {BackendOf(rtx)}");
+            MainWindowViewModel.ParsedAnimeJaNaiConf(rtx)!.Save(fallbackConf);
+            if (Global(fallbackConf, "backend") != "TensorRT-RTX" || Global(fallbackConf, "backend_auto_fallback") != "no" ||
+                Text(fallbackConf).Contains("backend_auto_fallback_from"))
+                throw new Exception($"Switching back after a restart must write TensorRT-RTX:\n{Text(fallbackConf)}");
+            if (vm.ReadAnimeJaNaiConf(fallbackConf) is not { TensorRtSelected: true, EngineFallbackRtx: true })
+                throw new Exception("TensorRT-RTX after the fallback must read back");
+            // a plain CUDA fallback writes no backend_auto_fallback_from, and the key counts only with
+            // the fallback on (any spelling of TensorRT-RTX)
+            string plainConf = Path.Combine(data, "backend-cuda.conf");
+            File.WriteAllText(plainConf, "[global]\nconfig_version=3\nbackend=CUDA\n");
+            var plain = vm.ReadAnimeJaNaiConf(plainConf);
+            plain.BackendAutoFallback = true;
+            plain.SetDirectMlSelected();
+            MainWindowViewModel.ParsedAnimeJaNaiConf(plain)!.Save(fallbackConf);
+            if (Text(fallbackConf).Contains("backend_auto_fallback_from") || vm.ReadAnimeJaNaiConf(fallbackConf).EngineFallbackRtx)
+                throw new Exception($"A plain CUDA fallback has no backend_auto_fallback_from:\n{Text(fallbackConf)}");
+            foreach (var (fallback, from, expected) in new[] { ("yes", "trt-rtx", true), ("yes", "TRTRTX", true), ("yes", "CUDA", false),
+                                                               ("no", "TensorRT-RTX", false) })
+            {
+                File.WriteAllText(fallbackConf, $"[global]\nconfig_version=3\nbackend=DirectML\nbackend_auto_fallback={fallback}\nbackend_auto_fallback_from={from}\n");
+                var fromKey = vm.ReadAnimeJaNaiConf(fallbackConf);
+                if (fromKey.EngineFallbackRtx != expected)
+                    throw new Exception($"backend_auto_fallback={fallback} backend_auto_fallback_from={from} must read as {(expected ? "" : "not ")}TensorRT-RTX");
+                fromKey.BackendAutoFallback = false;
+                fromKey.SetTensorRtSelected();
+                if (BackendOf(fromKey) != (expected ? "TensorRT-RTX" : "CUDA"))
+                    throw new Exception($"backend_auto_fallback_from={from}: switched back as {BackendOf(fromKey)}");
+            }
+            // the user choosing DirectML ends the fallback and its TensorRT-RTX
+            rtx = vm.ReadAnimeJaNaiConf(rtxConf);
+            rtx.BackendAutoFallback = true;
+            rtx.SetDirectMlSelected();
+            rtx.UserSelectDirectMl();
+            MainWindowViewModel.ParsedAnimeJaNaiConf(rtx)!.Save(fallbackConf);
+            if (Text(fallbackConf).Contains("backend_auto_fallback_from") || Global(fallbackConf, "backend_auto_fallback") != "no")
+                throw new Exception($"DirectML chosen by the user ends the fallback:\n{Text(fallbackConf)}");
             foreach (Action<AnimeJaNaiConf> other in new Action<AnimeJaNaiConf>[] { c => c.UserSelectDirectMl(), c => c.UserSelectVulkan() })
             {
                 rtx = vm.ReadAnimeJaNaiConf(rtxConf);

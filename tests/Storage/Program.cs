@@ -186,6 +186,15 @@ try
         vm.RefreshComponentAwareness();
         Check(vm.AnimeJaNaiConf.TensorRtSelected, "a missing store switched the backend");
         Check(vm.BackendNotice.Contains(@"F:\aji isn't available") && vm.BackendNotice.Contains("Components > Storage"), "notice: " + vm.BackendNotice);
+        // TensorRT only looks missing, so even with the built-in kernels on an RTX 3080 it isn't
+        // NativeOnly: "Use native GPU kernels" (which needs TensorRT) stays available
+        string ajiCudaHere = Path.Combine(inference, OperatingSystem.IsWindows() ? "aji_cuda.dll" : "libaji_cuda.so");
+        File.WriteAllText(ajiCudaHere, "x");
+        vm.RefreshComponentAwareness();
+        Check(vm.CudaState == CudaState.Full && vm.NativeKernelsToggleEnabled && vm.CudaSelectable && vm.AnimeJaNaiConf.TensorRtSelected,
+            $"a missing store with aji_cuda: {vm.CudaState}, checkbox {(vm.NativeKernelsToggleEnabled ? "on" : "off")}");
+        Check(vm.BackendNotice.Contains(@"F:\aji isn't available") && !vm.BackendNotice.Contains(TensorRtGpus.NativeOnlyNotice), "notice: " + vm.BackendNotice);
+        File.Delete(ajiCudaHere);
         // once the store is back at the default path but empty (after a reset), TensorRT really is missing
         vm.Storage = new StoreLocation.Info(storeRoot, false, null, true);
         vm.RefreshComponentAwareness();
@@ -486,16 +495,22 @@ try
     {
         string savedUpdater = ComponentManagerViewModel.UpdaterPath;
         ComponentManagerViewModel.UpdaterPath = self;
-        void Components(string sm, string name, bool? declined)
+        // runtimeOnly: only trt-runtime carries the mark (the builder pack is still preselected);
+        // rife: a pack outside the TensorRT group, preselected on a copy that never managed components
+        void Components(string sm, string name, bool? declined, bool runtimeOnly = false, bool rife = false)
         {
             var packs = new List<Dictionary<string, object>>();
             foreach (var pack in new[] { "trt-runtime", $"trt-{sm}" })
             {
-                var p = new Dictionary<string, object> { ["name"] = pack, ["bytes"] = 1_000_000_000L, ["installed"] = false, ["recommended"] = true, ["preselect"] = declined != true };
-                if (declined is bool d)
+                bool marked = !runtimeOnly || pack == "trt-runtime";
+                var p = new Dictionary<string, object> { ["name"] = pack, ["bytes"] = 1_000_000_000L, ["installed"] = false, ["recommended"] = true,
+                                                         ["preselect"] = !(marked && declined == true) };
+                if (declined is bool d && marked)
                     p["declined"] = d;
                 packs.Add(p);
             }
+            if (rife)
+                packs.Add(new Dictionary<string, object> { ["name"] = "rife", ["bytes"] = 462444571L, ["installed"] = false, ["recommended"] = false, ["preselect"] = true });
             File.WriteAllText(Path.Combine(fakeDir, "components.json"), JsonSerializer.Serialize(new
             {
                 package_version = "3.13.0", version_mismatch = (string?)null,
@@ -520,6 +535,23 @@ try
         await components.RefreshAsync();
         Check(components.Packs.Count == 2 && components.Packs.All(p => p.Declined && p.HighlightRecommended), "declined: still listed and recommended");
         Check(!components.SetupNeeded && components.MissingPreselected.Count == 0, "declined: no setup needed, nothing offered");
+
+        // TensorRT is one choice: a declined trt-runtime declines its builder packs too, even
+        // unmarked and preselected; packs outside the group are still offered
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: true, runtimeOnly: true, rife: true);
+        await components.RefreshAsync();
+        Check(components.Packs.Where(p => p.Name.StartsWith("trt-")).All(p => p.Declined) && !components.Packs.Single(p => p.Name == "rife").Declined,
+            "only trt-runtime marked: the TensorRT group is declined, RIFE isn't");
+        Check(!components.SetupNeeded, "only trt-runtime marked: no setup needed");
+        Check(components.MissingPreselected.Select(p => p.Name).SequenceEqual(["rife"]), "only trt-runtime marked: only RIFE offered: " +
+            string.Join(", ", components.MissingPreselected.Select(p => p.Name)));
+        // a declined builder pack alone doesn't decline the runtime
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(fakeDir, "components.json")))!;
+        json["packs"]![1]!["declined"] = true;
+        File.WriteAllText(Path.Combine(fakeDir, "components.json"), json.ToJsonString());
+        await components.RefreshAsync();
+        Check(components.SetupNeeded && !components.Packs[0].Declined && components.Packs[1].Declined, "only the builder pack declined: the runtime is still setup needed");
 
         Components("sm75", "NVIDIA GeForce RTX 2060", declined: null);
         await components.RefreshAsync();
