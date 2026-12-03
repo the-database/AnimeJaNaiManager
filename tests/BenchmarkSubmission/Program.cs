@@ -52,6 +52,23 @@ try
     File.WriteAllText(file, "AnimeJaNai benchmark v2 - backend: DirectML\n" + header("""{"method":"mpv-output-trace-v2","mode":"pipeline","native_kernels":true}""") + table);
     Check(BenchmarkSubmission.FromBenchmarkFile(file).Measurement!.NativeKernels == null, "native_kernels only applies to TensorRT.");
 
+    // The runner writes the conf's backend= as it is: the CUDA backend's names (backend=CUDA from
+    // Manager 0.16.0, cuda-native, any case of TensorRT) are filed as the catalog's "TensorRT", with
+    // native_kernels; other backends are sent as they are.
+    foreach (string name in new[] { "CUDA", "cuda", "CUDA-Native", "cuda-native", "tensorrt", "TENSORRT" })
+    {
+        File.WriteAllText(file, $"AnimeJaNai benchmark v2 - backend: {name}\n" + header("""{"method":"mpv-output-trace-v2","mode":"pipeline","native_kernels":true}""") + table);
+        var sub = BenchmarkSubmission.FromBenchmarkFile(file);
+        Check(sub.Backend == "TensorRT" && sub.Measurement!.NativeKernels == true, $"backend: {name} is submitted as TensorRT with native_kernels.");
+        using var json = JsonDocument.Parse(sub.ToPreviewJson());
+        Check(json.RootElement.GetProperty("backend").GetString() == "TensorRT", $"backend: {name} in the JSON.");
+    }
+    foreach (string name in new[] { "DirectML", "ncnn", "Vulkan", "TensorRT-RTX" })
+    {
+        File.WriteAllText(file, $"AnimeJaNai benchmark v2 - backend: {name}\n" + header("""{"method":"mpv-output-trace-v2","mode":"pipeline"}""") + table);
+        Check(BenchmarkSubmission.FromBenchmarkFile(file).Backend == name, $"backend: {name} is sent as it is.");
+    }
+
     File.WriteAllText(file, "AnimeJaNai playback benchmark - backend: TensorRT\n" + table);
     var legacy = BenchmarkSubmission.FromBenchmarkFile(file);
     Check(legacy.Schema == 1 && legacy.Measurement == null, "Legacy must not inherit current screen or stale metadata.");
