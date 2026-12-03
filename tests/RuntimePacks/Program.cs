@@ -1,5 +1,5 @@
 // TensorRT's folder from the shared pack store's aji-runtime.json (the Manager's "TensorRT installed"
-// check). Exits nonzero on failure.
+// check), and the built-in CUDA kernels beside libaji. Exits nonzero on failure.
 using AnimeJaNaiConfEditor.Services;
 
 static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
@@ -34,6 +34,21 @@ try
     // an unreadable file counts as no file
     File.WriteAllText(Path.Combine(inference, "aji-runtime.json"), "{ not json");
     Check(RuntimePacks.TrtDirectory(inference) == inference, "an unreadable file");
+
+    // the built-in CUDA kernels: aji_cuda beside libaji in the inference folder, never in the store
+    string ajiCuda = OperatingSystem.IsWindows() ? "aji_cuda.dll" : "libaji_cuda.so";
+    Check(!RuntimePacks.CudaNativeInstalled(inference), "no aji_cuda yet");
+    File.WriteAllText(Path.Combine(store, ajiCuda), "x");
+    File.WriteAllText(Path.Combine(inference, "aji-runtime.json"),
+        "{\"format\": 1, \"trt\": " + System.Text.Json.JsonSerializer.Serialize(store) + "}");
+    Check(!RuntimePacks.CudaNativeInstalled(inference), "aji_cuda in the TensorRT pack doesn't count");
+    File.WriteAllText(Path.Combine(inference, OperatingSystem.IsWindows() ? "libaji_cuda.so" : "aji_cuda.dll"), "x");
+    Check(!RuntimePacks.CudaNativeInstalled(inference), "the other platform's file doesn't count");
+    File.WriteAllText(Path.Combine(inference, ajiCuda), "x");
+    Check(RuntimePacks.CudaNativeInstalled(inference), "aji_cuda beside libaji");
+    // and it is independent of TensorRT
+    File.Delete(Path.Combine(store, nvinfer));
+    Check(RuntimePacks.CudaNativeInstalled(inference) && !RuntimePacks.TrtInstalled(inference), "the built-in kernels without TensorRT");
     Console.WriteLine("runtime packs tests passed");
 }
 finally

@@ -8,9 +8,23 @@ namespace AnimeJaNaiConfEditor.Services
     // What `AnimeJaNaiUpdater --components --json` says about this PC's NVIDIA GPUs, for TensorRT:
     // Nvidia is whether one can run TensorRT; Gpus are those (name, Vulkan/CUDA device UUID), for
     // the TensorRT GPU choice; TooOld names the NVIDIA GPUs too old for TensorRT, e.g.
-    // "NVIDIA GeForce GTX 1080 (compute 6.1)".
+    // "NVIDIA GeForce GTX 1080 (compute 6.1)". Computes are the compute capabilities of the GPUs that
+    // can run TensorRT (gpu.sm, one per GPU generation; (0, 0) when NVML couldn't tell).
     public sealed record TensorRtGpuReport(bool Nvidia, string Name, IReadOnlyList<(string Name, string Uuid)> Gpus,
-                                           IReadOnlyList<string> TooOld);
+                                           IReadOnlyList<string> TooOld)
+    {
+        public IReadOnlyList<(int Major, int Minor)> Computes { get; init; } = [];
+    }
+
+    // What the CUDA backend can do on this PC (the same table in every JaNai app):
+    // Full: TensorRT is installed; the built-in CUDA kernels run what they can, TensorRT the rest.
+    // NativeOnly: no TensorRT, but a GPU runs the built-in CUDA kernels (compute 8.0+, aji_cuda
+    //   installed); models they can't run fail.
+    // NeedsTensorRt: no TensorRT and no GPU the built-in kernels run on (RTX 20 / GTX 16 series, a
+    //   compute capability NVML couldn't tell, or a player without aji_cuda).
+    // TooOld: only NVIDIA GPUs too old for CUDA upscaling. NoNvidia: no NVIDIA GPU.
+    // Unknown: the GPU report hasn't arrived (or couldn't be read); nothing is decided on it.
+    public enum CudaState { Unknown, Full, NativeOnly, NeedsTensorRt, TooOld, NoNvidia }
 
     public static class TensorRtGpus
     {
@@ -22,6 +36,37 @@ namespace AnimeJaNaiConfEditor.Services
         // `unsupported_gpus`; this reads that, and applies the rule itself to an updater from before
         // it, which counted every NVIDIA GPU.
         public static readonly (int Major, int Minor) TrtMinComputeCapability = (7, 5);
+
+        // libaji's built-in CUDA kernels (aji_cuda) need compute capability 8.0+ (RTX 30 series and
+        // newer); without TensorRT, CUDA upscaling needs such a GPU.
+        public static readonly (int Major, int Minor) NativeMinComputeCapability = (8, 0);
+
+        public static CudaState State(bool? nvidia, IReadOnlyList<(int Major, int Minor)> computes, bool tooOld,
+                                      bool trtInstalled, bool nativeInstalled)
+        {
+            if (nvidia is null)
+            {
+                return CudaState.Unknown;
+            }
+            if (nvidia == false)
+            {
+                return tooOld ? CudaState.TooOld : CudaState.NoNvidia;
+            }
+            if (trtInstalled)
+            {
+                return CudaState.Full;
+            }
+            return nativeInstalled && NativeGpu(computes) ? CudaState.NativeOnly : CudaState.NeedsTensorRt;
+        }
+
+        // Whether one of these GPUs runs the built-in CUDA kernels (compute 8.0+).
+        public static bool NativeGpu(IReadOnlyList<(int Major, int Minor)> computes) =>
+            computes.Any(c => c.Major > NativeMinComputeCapability.Major ||
+                (c.Major == NativeMinComputeCapability.Major && c.Minor >= NativeMinComputeCapability.Minor));
+
+        // The NativeOnly notice.
+        public const string NativeOnlyNotice =
+            "TensorRT isn't installed; models the built-in CUDA kernels can't run will fail. Install it from Components.";
 
         // The JSON object in the updater's `--components --json` output: its last line that starts
         // with '{'. An updater from before `notes` printed messages such as "This release's
@@ -98,12 +143,17 @@ namespace AnimeJaNaiConfEditor.Services
                     gpus = [];
                 }
             }
-            return new TensorRtGpuReport(nvidia, name, gpus, tooOld);
+            // the GPUs' generations, for the built-in CUDA kernels (compute 8.0+)
+            var computes = nvidia
+                ? sm.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(ParseSm).Where(v => v is not null).Select(v => v!.Value).ToList()
+                : [];
+            return new TensorRtGpuReport(nvidia, name, gpus, tooOld) { Computes = computes };
         }
 
-        // Why TensorRT can't run here, for the backend notice.
+        // Why CUDA can't run here, for the backend notice.
         public static string TooOldNotice(IReadOnlyList<string> tooOld) =>
-            $"TensorRT needs an NVIDIA GeForce RTX 20 / GTX 16 series or newer GPU (compute capability " +
+            $"CUDA upscaling needs an NVIDIA GeForce RTX 20 / GTX 16 series or newer GPU (compute capability " +
             $"{TrtMinComputeCapability.Major}.{TrtMinComputeCapability.Minor}+); {string.Join(" and ", tooOld)} " +
             $"{(tooOld.Count == 1 ? "is" : "are")} too old for it.";
 
@@ -115,13 +165,13 @@ namespace AnimeJaNaiConfEditor.Services
             {
                 return r.TooOld.Count == 0
                     ? $"GPU: {r.Name}"
-                    : $"GPU: {r.Name} ({old}: too old for TensorRT, not used for it)";
+                    : $"GPU: {r.Name} ({old}: too old for CUDA upscaling, not used for it)";
             }
             if (r.TooOld.Count > 0)
             {
                 return directMl
-                    ? $"GPU: {old} — too old for TensorRT, which needs a GeForce RTX 20 / GTX 16 series or newer GPU; the built-in DirectML engine runs on it"
-                    : $"GPU: {old} — too old for TensorRT, which needs a GeForce RTX 20 / GTX 16 series or newer GPU and is the only upscaling engine on Linux";
+                    ? $"GPU: {old} — too old for CUDA upscaling, which needs a GeForce RTX 20 / GTX 16 series or newer GPU; the built-in DirectML engine runs on it"
+                    : $"GPU: {old} — too old for CUDA upscaling, which needs a GeForce RTX 20 / GTX 16 series or newer GPU";
             }
             return "GPU: no NVIDIA device detected — the built-in DirectML engine covers AMD and Intel GPUs";
         }

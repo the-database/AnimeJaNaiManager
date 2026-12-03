@@ -18,19 +18,23 @@ No linter is configured. `dotnet run --project tests/ProfileRoundTrip` is a cons
 test for conf/profile serialization (it compiles the production view-model files); it exits
 nonzero on failure. `dotnet run --project tests/RuntimePacks` checks where the "TensorRT installed"
 check looks: the pack store's TensorRT pack that `animejanai/inference/aji-runtime.json` names
-(written by the updater's store mode), else the inference folder. `dotnet run --project tests/Storage`
+(written by the updater's store mode), else the inference folder; and the built-in CUDA kernels
+check (`aji_cuda.dll` / `libaji_cuda.so` in the inference folder). `dotnet run --project tests/Storage`
 covers Components > Storage: reading the updater's `--storage --json` (and the fallback to
 `aji-runtime location --json`), the "a folder I choose" rule, when the section shows, which option is
 current, switching through `--storage <choice>`, and the unplugged-drive handling. The test exe plays
 the updater and aji-runtime itself (`tests/Storage/FakeTools.cs`, through
 `StoreLocation.UpdaterOverride` / `AjiRuntimeOverride`); set `AJI_RUNTIME_EXE` to an aji-runtime
 0.2.0+ build to also drive the real tool on a temporary store.
-`dotnet run --project tests/TensorRtGpus` checks which NVIDIA GPUs count for TensorRT
+`dotnet run --project tests/TensorRtGpus` checks which NVIDIA GPUs count for CUDA
 (`Services/TensorRtGpus.cs`): it needs compute capability 7.5+ (GeForce RTX 20 / GTX 16 series and
-newer, `TrtMinComputeCapability`). An older GPU counts as no NVIDIA GPU, so TensorRT isn't
+newer, `TrtMinComputeCapability`). An older GPU counts as no NVIDIA GPU, so CUDA isn't
 selectable and the backend falls back to DirectML; the updater reports such GPUs in
 `unsupported_gpus` (and leaves them out of `gpu.nvidia`, `gpu.sm` and `gpus`), and for an updater
-from before that the Manager applies the rule to `gpu.sm` itself.
+from before that the Manager applies the rule to `gpu.sm` itself. It also checks the CUDA state
+table (`TensorRtGpus.State`, below).
+`dotnet run --project tests/BenchmarkSubmission` checks reading `benchmark.txt` for a catalog
+submission.
 
 ## Architecture
 
@@ -48,7 +52,13 @@ from before that the Manager applies the rule to `gpu.sm` itself.
 
 **Held-frame reuse:** `[global] reuse_held_frames=yes|no` (Global Settings, "Reuse upscales of unchanged frames"), on when absent. The mpv filter reads it through libaji (`aji_reuse_held_frames_for_config`, 0.30.0+), which treats only no/off/false/0 as off; `ParseReuseHeldFrames` mirrors that. Benchmarks pass `reuse-held=no` on the vf line themselves.
 
-**Native kernels:** `[global] native=on|off` (Global Settings, "Use native GPU kernels"), on when absent. libaji (0.29.0+) reads it on the TensorRT and TensorRT-RTX backends and treats only off/no as off; `ParseNative` mirrors that. Off runs every model on TensorRT engines.
+**Backend:** `[global] backend=` is `CUDA`, `DirectML` or `Vulkan` (`Backend`, `SelectedBackend`). `ParseBackend` reads it in any case with the older names: `cuda`, `cuda-native`, `tensorrt`, `tensorrt-rtx` are CUDA, `directml`, `ncnn` DirectML, `vulkan`, `vk` Vulkan; absent or unknown is CUDA. A conf with `backend=TensorRT` is written back as `CUDA` on the next save. The CUDA choice keeps the `TensorRtSelected` property (a saved-profile `DataMember`) and the `gpu_tensorrt` key. Old players (libaji before v0.35) treat `CUDA` as TensorRT.
+
+**CUDA state** (`TensorRtGpus.State`, the same table in every JaNai app): from the updater's GPU report (`gpu.nvidia`, `gpu.sm`, `unsupported_gpus`), TensorRT on disk (`TrtOnDisk`) and libaji's built-in CUDA kernels on disk (`CudaNativeOnDisk`: `aji_cuda.dll` / `libaji_cuda.so`, compute 8.0+). Full: TensorRT installed. NativeOnly: no TensorRT, a GPU of compute 8.0+ and aji_cuda: CUDA stays, with a notice that models the built-in kernels can't run will fail, and "Use native GPU kernels" is disabled (libaji ignores native=off without TensorRT). NeedsTensorRt (no TensorRT otherwise, e.g. RTX 20 / GTX 16), TooOld, NoNvidia: on Windows the backend switches to DirectML with `backend_auto_fallback=yes`, and back on Full / NativeOnly. Unknown (the GPU report hasn't arrived, `GpuNvidia == null`): nothing is decided. Linux has no DirectML, so it only says why. Components: a pack the updater marks `declined` (the user turned TensorRT down; absent = false) isn't "setup needed" and isn't offered by first-run setup. Addon profiles still need real TensorRT (`AddonsView.Media.cs`).
+
+**Benchmarks:** the runner writes the conf's `backend=` into `benchmark.txt` as it is; `BenchmarkSubmission.CatalogBackend` files the CUDA backend's names (CUDA, cuda-native, TensorRT in any case) as the catalog's `TensorRT`, the only NVIDIA value the catalog accepts. Whether the built-in kernels ran every model is `measurement.native_kernels`.
+
+**Native kernels:** `[global] native=on|off` (Global Settings, "Use native GPU kernels"), on when absent. libaji (0.29.0+) reads it on the CUDA backend (also under its older TensorRT and TensorRT-RTX names) and treats only off/no as off; `ParseNative` mirrors that. Off runs every model on TensorRT engines.
 
 **Chain feature keys (need aji v0.17.0+, which ships in the same mpv package):**
 - `chain_N_upscale=no`: the engine skips the chain's models; they stay under `chain_N_model_M_*` so turning upscaling back on restores them.

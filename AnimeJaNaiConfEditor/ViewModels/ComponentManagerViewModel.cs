@@ -20,6 +20,13 @@ namespace AnimeJaNaiConfEditor.ViewModels
         public bool Installed { get; init; }
         public bool Recommended { get; init; }
         public bool Preselect { get; init; }
+        // The user turned this pack down (the updater's `declined`; absent in older updaters): it is
+        // not offered by setup again until they install it themselves.
+        public bool Declined { get; init; }
+        // For the TensorRT runtime's description: the NVIDIA GPUs it is for (the updater's gpu.name),
+        // and whether one of them runs the built-in CUDA kernels without it (compute 8.0+).
+        public string GpuName { get; init; } = "";
+        public bool CudaNativeGpu { get; init; }
 
         private bool _selected;
         public bool Selected
@@ -47,12 +54,29 @@ namespace AnimeJaNaiConfEditor.ViewModels
 
         public string Description => Name switch
         {
-            "trt-runtime" => "The fastest upscaling engine, for NVIDIA GPUs. Without it, NVIDIA users fall back to the slower DirectML engine.",
+            "trt-runtime" => TrtDescription,
             "rife" => "Frame interpolation (e.g. 24 → 48 fps). Not needed if you only upscale.",
             "trt-ptx" => "Fallback kernels for NVIDIA GPUs without a dedicated kernel pack. First engine build is slower.",
             _ when Name.StartsWith("trt-sm") => "Engine-builder kernels matched to this GPU generation. Only needed on these GPUs.",
             _ => "",
         };
+
+        // On RTX 30 and newer the built-in CUDA kernels run most models without TensorRT; RTX 20 /
+        // GTX 16 series GPUs need it for CUDA upscaling at all.
+        private string TrtDescription
+        {
+            get
+            {
+                string gpu = GpuName.Length > 0 ? GpuName : "this GPU";
+                if (CudaNativeGpu)
+                {
+                    return $"Recommended for {gpu}. Runs the models the built-in CUDA kernels can't.";
+                }
+                return OperatingSystem.IsWindows()
+                    ? $"Required for NVIDIA upscaling on {gpu} (RTX 20 / GTX 16 series); without it upscaling uses the slower DirectML engine."
+                    : $"Required for NVIDIA upscaling on {gpu} (RTX 20 / GTX 16 series); without it this GPU can't upscale on CUDA.";
+            }
+        }
 
         private static string SmFamily(string sm) => sm switch
         {
@@ -85,6 +109,10 @@ namespace AnimeJaNaiConfEditor.ViewModels
         // The NVIDIA GPUs too old for TensorRT ("NVIDIA GeForce GTX 1080 (compute 6.1)"), for the
         // backend notice. Empty until a refresh completes.
         public IReadOnlyList<string> TensorRtTooOld { get; private set; } = [];
+
+        // The compute capabilities of the NVIDIA GPUs that can run CUDA (one per GPU generation), for
+        // whether one runs the built-in CUDA kernels. Empty until a refresh completes.
+        public IReadOnlyList<(int Major, int Minor)> NvidiaComputes { get; private set; } = [];
 
         public bool TrtPackAvailable { get; private set; }
 
@@ -183,10 +211,8 @@ namespace AnimeJaNaiConfEditor.ViewModels
                 var root = doc.RootElement;
                 var notes = Services.TensorRtGpus.Notes(root, output);
                 var report = Services.TensorRtGpus.Read(root);
-                GpuText = Services.TensorRtGpus.GpuText(report, OperatingSystem.IsWindows());
-                GpuNvidia = report.Nvidia;
-                TensorRtTooOld = report.TooOld;
-                NvidiaGpus = report.Gpus;
+                ApplyGpuReport(report);
+                bool cudaNativeGpu = report.Nvidia && Services.TensorRtGpus.NativeGpu(report.Computes);
 
                 Packs.Clear();
                 foreach (var e in root.GetProperty("packs").EnumerateArray())
@@ -201,6 +227,9 @@ namespace AnimeJaNaiConfEditor.ViewModels
                         Recommended = recommended,
                         Preselect = e.TryGetProperty("preselect", out var pre)
                             ? pre.GetBoolean() : installed || recommended,
+                        Declined = e.TryGetProperty("declined", out var dec) && dec.ValueKind == JsonValueKind.True,
+                        GpuName = report.Name,
+                        CudaNativeGpu = cudaNativeGpu,
                     };
                     // Only what this machine uses (recommended), has (installed, so a
                     // full install can be slimmed), or can choose (rife). Kernel packs
@@ -218,7 +247,8 @@ namespace AnimeJaNaiConfEditor.ViewModels
                 }
 
                 TrtPackAvailable = Packs.Any(p => p.Name == "trt-runtime");
-                SetupNeeded = Packs.Any(p => p.Recommended && !p.Installed);
+                // a pack the user turned down isn't missing
+                SetupNeeded = Packs.Any(p => p.Recommended && !p.Installed && !p.Declined);
                 string? mismatch = root.TryGetProperty("version_mismatch", out var mm)
                     ? mm.GetString() : null;
                 if (!keepStatus)
@@ -253,9 +283,10 @@ namespace AnimeJaNaiConfEditor.ViewModels
         }
 
         // What the first-run dialog offers: the engine's preselect set (hardware
-        // recommendations, plus RIFE on installs that never managed components).
+        // recommendations, plus RIFE on installs that never managed components), without what the
+        // user turned down.
         public List<ComponentItem> MissingPreselected =>
-            Packs.Where(p => p.Preselect && !p.Installed).ToList();
+            Packs.Where(p => p.Preselect && !p.Installed && !p.Declined).ToList();
 
         public async Task InstallMissingPreselectedAsync()
         {
@@ -313,6 +344,16 @@ namespace AnimeJaNaiConfEditor.ViewModels
                 StatusIsError = true;
                 failed = true;
             }
+        }
+
+        // The GPU part of a refresh (also set directly by tests).
+        public void ApplyGpuReport(Services.TensorRtGpuReport report)
+        {
+            GpuText = Services.TensorRtGpus.GpuText(report, OperatingSystem.IsWindows());
+            GpuNvidia = report.Nvidia;
+            TensorRtTooOld = report.TooOld;
+            NvidiaGpus = report.Gpus;
+            NvidiaComputes = report.Computes;
         }
 
         public async void Refresh()

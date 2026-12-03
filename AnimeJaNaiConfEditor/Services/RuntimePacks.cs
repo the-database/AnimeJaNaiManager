@@ -37,5 +37,11 @@ namespace AnimeJaNaiConfEditor.Services
         public static bool TrtInstalled(string inferenceDirectory) =>
             File.Exists(Path.Combine(TrtDirectory(inferenceDirectory),
                 OperatingSystem.IsWindows() ? "nvinfer_11.dll" : "libnvinfer.so.11"));
+
+        // libaji's built-in CUDA kernels, which run without TensorRT (compute 8.0+): aji_cuda.dll /
+        // libaji_cuda.so beside libaji (players from libaji v0.35.0).
+        public static bool CudaNativeInstalled(string inferenceDirectory) =>
+            File.Exists(Path.Combine(inferenceDirectory,
+                OperatingSystem.IsWindows() ? "aji_cuda.dll" : "libaji_cuda.so"));
     }
 }
