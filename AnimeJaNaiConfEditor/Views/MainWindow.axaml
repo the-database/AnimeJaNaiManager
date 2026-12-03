@@ -773,7 +773,7 @@
         <Border Classes="border" IsVisible="{Binding ShowSetupNeeded}">
           <Grid ColumnDefinitions="Auto,*">
             <materialIcons:MaterialIcon Grid.Column="0" Kind="AlertCircleOutline" Width="20" Height="20" Foreground="Orange" VerticalAlignment="Top" Margin="0,2,8,0"/>
-            <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="Components recommended for this PC are not installed. Check the highlighted items below, then click Apply changes to install them."/>
+            <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="Components for this PC are not installed. Check the ones you want below, then click Apply changes to install them."/>
           </Grid>
         </Border>
         <Border Classes="border" IsVisible="{Binding StorageMissing}">
@@ -793,7 +793,7 @@
                       <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
                       <TextBlock Text="{Binding StateText}" Opacity="0.6" FontSize="12" IsVisible="{Binding !HighlightRecommended}"/>
                       <Border Background="{DynamicResource SystemAccentColor}" CornerRadius="3" Padding="6,1" VerticalAlignment="Center" IsVisible="{Binding HighlightRecommended}">
-                        <TextBlock Text="recommended for this PC" FontSize="12" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding HighlightText}" FontSize="12" FontWeight="SemiBold"/>
                       </Border>
                     </StackPanel>
                     <TextBlock Classes="help" Text="{Binding Description}"/>

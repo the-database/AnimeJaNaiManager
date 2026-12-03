@@ -64,9 +64,11 @@ namespace AnimeJaNaiConfEditor.Services
             computes.Any(c => c.Major > NativeMinComputeCapability.Major ||
                 (c.Major == NativeMinComputeCapability.Major && c.Minor >= NativeMinComputeCapability.Minor));
 
-        // The NativeOnly notice.
+        // The NativeOnly notice: every RTX 30 and newer PC on the defaults sees it, so information, not
+        // a push to install TensorRT.
         public const string NativeOnlyNotice =
-            "TensorRT isn't installed; models the built-in CUDA kernels can't run will fail. Install it from Components.";
+            "CUDA runs on its built-in kernels. TensorRT is optional, only needed for custom models they can't run. " +
+            "Add it from Components if you need it.";
 
         // The JSON object in the updater's `--components --json` output: its last line that starts
         // with '{'. An updater from before `notes` printed messages such as "This release's
