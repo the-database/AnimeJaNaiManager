@@ -45,8 +45,12 @@ namespace AnimeJaNaiConfEditor.ViewModels
         public string StateText => Installed ? "installed" : "optional";
 
         // accent-tagged in the UI instead of pre-checked: recommendations should
-        // be visible, not pre-decided
-        public bool HighlightRecommended => Recommended && !Installed;
+        // be visible, not pre-decided. TensorRT on a GPU that runs the built-in CUDA kernels
+        // (RTX 30 and newer) is optional, so it isn't tagged there.
+        public bool HighlightRecommended => Recommended && !Installed && !(CudaNativeGpu && InTensorRtGroup(Name));
+
+        // The tag's text: TensorRT that is tagged is what CUDA needs on this PC (RTX 20 / GTX 16 series).
+        public string HighlightText => InTensorRtGroup(Name) ? "required for this PC" : "recommended for this PC";
 
         public string Title => Name switch
         {
@@ -66,8 +70,9 @@ namespace AnimeJaNaiConfEditor.ViewModels
             _ => "",
         };
 
-        // On RTX 30 and newer the built-in CUDA kernels run most models without TensorRT; RTX 20 /
-        // GTX 16 series GPUs need it for CUDA upscaling at all.
+        // On RTX 30 and newer the built-in CUDA kernels run every default model, so TensorRT is
+        // optional there (only custom models they can't run need it); RTX 20 / GTX 16 series GPUs
+        // need it for CUDA upscaling at all.
         private string TrtDescription
         {
             get
@@ -75,7 +80,7 @@ namespace AnimeJaNaiConfEditor.ViewModels
                 string gpu = GpuName.Length > 0 ? GpuName : "this GPU";
                 if (CudaNativeGpu)
                 {
-                    return $"Recommended for {gpu}. Runs the models the built-in CUDA kernels can't.";
+                    return $"Optional on {gpu}. Only needed for custom models the built-in CUDA kernels can't run.";
                 }
                 return OperatingSystem.IsWindows()
                     ? $"Required for NVIDIA upscaling on {gpu} (RTX 20 / GTX 16 series); without it upscaling uses the slower DirectML engine."

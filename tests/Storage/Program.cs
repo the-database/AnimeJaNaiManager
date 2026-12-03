@@ -491,7 +491,7 @@ try
 
     // Components: TensorRT the user turned down (the updater's `declined`) isn't "setup needed" and
     // isn't offered again; an updater without the key declines nothing. The TensorRT runtime's
-    // description follows the GPU: recommended on RTX 30 and newer, required on RTX 20 / GTX 16.
+    // description and tag follow the GPU: optional on RTX 30 and newer, required on RTX 20 / GTX 16.
     {
         string savedUpdater = ComponentManagerViewModel.UpdaterPath;
         ComponentManagerViewModel.UpdaterPath = self;
@@ -524,8 +524,9 @@ try
         await components.RefreshAsync();
         Check(components.SetupNeeded && components.MissingPreselected.Count == 2 && components.Packs.All(p => !p.Declined), "no declined key: setup needed");
         Check(components.NvidiaComputes.SequenceEqual([(8, 6)]), "the GPU's generation");
-        Check(components.Packs[0].Description == "Recommended for NVIDIA GeForce RTX 3080. Runs the models the built-in CUDA kernels can't.",
+        Check(components.Packs[0].Description == "Optional on NVIDIA GeForce RTX 3080. Only needed for custom models the built-in CUDA kernels can't run.",
             "RTX 30: " + components.Packs[0].Description);
+        Check(components.Packs.All(p => !p.HighlightRecommended && p.StateText == "optional"), "RTX 30: TensorRT is optional, not tagged");
 
         Components("sm86", "NVIDIA GeForce RTX 3080", declined: false);
         await components.RefreshAsync();
@@ -533,7 +534,7 @@ try
 
         Components("sm86", "NVIDIA GeForce RTX 3080", declined: true);
         await components.RefreshAsync();
-        Check(components.Packs.Count == 2 && components.Packs.All(p => p.Declined && p.HighlightRecommended), "declined: still listed and recommended");
+        Check(components.Packs.Count == 2 && components.Packs.All(p => p.Declined && p.Recommended), "declined: still listed and recommended");
         Check(!components.SetupNeeded && components.MissingPreselected.Count == 0, "declined: no setup needed, nothing offered");
 
         // TensorRT is one choice: a declined trt-runtime declines its builder packs too, even
@@ -557,6 +558,7 @@ try
         await components.RefreshAsync();
         Check(components.Packs[0].Description.StartsWith("Required for NVIDIA upscaling on NVIDIA GeForce RTX 2060 (RTX 20 / GTX 16 series); without it "),
             "RTX 20: " + components.Packs[0].Description);
+        Check(components.Packs.All(p => p.HighlightRecommended && p.HighlightText == "required for this PC"), "RTX 20: TensorRT is tagged required");
         ComponentManagerViewModel.UpdaterPath = savedUpdater;
         Console.WriteLine("PASS declined TensorRT isn't setup needed; the description follows the GPU");
     }

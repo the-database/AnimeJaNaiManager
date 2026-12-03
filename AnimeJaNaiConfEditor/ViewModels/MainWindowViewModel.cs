@@ -725,7 +725,7 @@ namespace AnimeJaNaiConfEditor.ViewModels
             var dialog = new FluentAvalonia.UI.Controls.FAContentDialog
             {
                 Title = "Set up AnimeJaNai",
-                Content = $"Components recommended for this PC are not installed:\n\n{lines}\n\nDownload and install them now ({totalMb:N0} MB)?",
+                Content = $"Components for this PC are not installed:\n\n{lines}\n\nDownload and install them now ({totalMb:N0} MB)?",
                 PrimaryButtonText = "Install",
                 CloseButtonText = "Not now",
                 DefaultButton = FluentAvalonia.UI.Controls.FAContentDialogButton.Primary,
