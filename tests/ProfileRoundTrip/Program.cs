@@ -46,31 +46,90 @@ try
             Console.WriteLine($"PASS backend={name} export/reload and autosave");
         }
         // Hand-written and older values read in any case: the older TensorRT names are CUDA, NCNN is
-        // DirectML, vk is Vulkan, and absent or unknown is CUDA (as libaji treats them).
-        foreach (var (value, expected) in new[] {
-                     ("CUDA", "CUDA"), ("cuda", "CUDA"), ("Cuda", "CUDA"), ("cuda-native", "CUDA"), ("CUDA-Native", "CUDA"),
-                     ("TensorRT", "CUDA"), ("tensorrt", "CUDA"), ("TENSORRT", "CUDA"), ("TensorRT-RTX", "CUDA"), ("tensorrt-rtx", "CUDA"),
-                     ("DirectML", "DirectML"), ("directml", "DirectML"), ("DIRECTML", "DirectML"), ("NCNN", "DirectML"), ("ncnn", "DirectML"),
-                     ("Vulkan", "Vulkan"), ("vulkan", "Vulkan"), ("vk", "Vulkan"), (" VK ", "Vulkan"),
-                     ("", "CUDA"), ("something-new", "CUDA") })
+        // DirectML, vk is Vulkan, and absent or unknown is CUDA (as libaji treats them). Each is
+        // written back under its current name: a legacy backend=TensorRT as CUDA, a lower-case
+        // directml (which read as TensorRT before) as DirectML. TensorRT-RTX (and its other
+        // spellings) shows as CUDA but is written back as TensorRT-RTX: its engine fallback.
+        foreach (var (value, button, written) in new[] {
+                     ("CUDA", "CUDA", "CUDA"), ("cuda", "CUDA", "CUDA"), ("Cuda", "CUDA", "CUDA"),
+                     ("cuda-native", "CUDA", "CUDA"), ("CUDA-Native", "CUDA", "CUDA"),
+                     ("TensorRT", "CUDA", "CUDA"), ("tensorrt", "CUDA", "CUDA"), ("TENSORRT", "CUDA", "CUDA"),
+                     ("TensorRT-RTX", "CUDA", "TensorRT-RTX"), ("tensorrt-rtx", "CUDA", "TensorRT-RTX"), ("TENSORRT-RTX", "CUDA", "TensorRT-RTX"),
+                     ("TensorRT_RTX", "CUDA", "TensorRT-RTX"), ("tensorrt_rtx", "CUDA", "TensorRT-RTX"),
+                     ("TRT-RTX", "CUDA", "TensorRT-RTX"), ("trt-rtx", "CUDA", "TensorRT-RTX"),
+                     ("TRTRTX", "CUDA", "TensorRT-RTX"), ("trtrtx", "CUDA", "TensorRT-RTX"), (" TrtRtx ", "CUDA", "TensorRT-RTX"),
+                     ("DirectML", "DirectML", "DirectML"), ("directml", "DirectML", "DirectML"), ("DIRECTML", "DirectML", "DirectML"),
+                     ("NCNN", "DirectML", "DirectML"), ("ncnn", "DirectML", "DirectML"),
+                     ("Vulkan", "Vulkan", "Vulkan"), ("vulkan", "Vulkan", "Vulkan"), ("vk", "Vulkan", "Vulkan"), (" VK ", "Vulkan", "Vulkan"),
+                     ("", "CUDA", "CUDA"), ("something-new", "CUDA", "CUDA") })
         {
             string handConf = Path.Combine(data, "backend-hand.conf");
             File.WriteAllText(handConf, $"[global]\nconfig_version=3\nbackend={value}\n");
             var read = vm.ReadAnimeJaNaiConf(handConf);
-            if (read.SelectedBackend.ToString() != expected ||
+            if (read.SelectedBackend.ToString() != button ||
                 (read.VulkanSelected ? 1 : 0) + (read.DirectMlSelected ? 1 : 0) + (read.TensorRtSelected ? 1 : 0) != 1)
-                throw new Exception($"backend={value} must read as {expected}, not {read.SelectedBackend}");
-            // and is written back under its current name: a legacy backend=TensorRT as CUDA, a
-            // lower-case directml (which read as TensorRT before) as DirectML
-            string written = MainWindowViewModel.ParsedAnimeJaNaiConf(read)!.GetValue("global", "backend");
-            if (written != expected)
-                throw new Exception($"backend={value} must be written back as backend={expected}, not {written}");
+                throw new Exception($"backend={value} must read as {button}, not {read.SelectedBackend}");
+            string back = MainWindowViewModel.ParsedAnimeJaNaiConf(read)!.GetValue("global", "backend");
+            if (back != written)
+                throw new Exception($"backend={value} must be written back as backend={written}, not {back}");
+            // and the saved file reads back the same
+            string saved = Path.Combine(data, "backend-hand-saved.conf");
+            MainWindowViewModel.ParsedAnimeJaNaiConf(read)!.Save(saved);
+            var again = vm.ReadAnimeJaNaiConf(saved);
+            if (again.SelectedBackend.ToString() != button || again.EngineFallbackRtx != (written == "TensorRT-RTX") ||
+                MainWindowViewModel.ParsedAnimeJaNaiConf(again)!.GetValue("global", "backend") != written)
+                throw new Exception($"backend={value} must survive a second load/save as backend={written}");
+        }
+        // TensorRT-RTX through the UI: the CUDA button again keeps it (a click on the selected toggle
+        // unchecks it before its command runs), the automatic DirectML fallback and back keeps it,
+        // choosing DirectML or Vulkan and then CUDA is plain CUDA.
+        {
+            string BackendOf(AnimeJaNaiConf c) => MainWindowViewModel.ParsedAnimeJaNaiConf(c)!.GetValue("global", "backend");
+            string rtxConf = Path.Combine(data, "backend-rtx.conf");
+            File.WriteAllText(rtxConf, "[global]\nconfig_version=3\nbackend=TensorRT-RTX\n");
+            var rtx = vm.ReadAnimeJaNaiConf(rtxConf);
+            rtx.TensorRtSelected = false; // the toggle unchecking itself
+            rtx.UserSelectTensorRt();
+            if (!rtx.TensorRtSelected || BackendOf(rtx) != "TensorRT-RTX")
+                throw new Exception($"The CUDA button on CUDA must keep TensorRT-RTX, not {BackendOf(rtx)}");
+            rtx.UserSelectTensorRt();
+            if (BackendOf(rtx) != "TensorRT-RTX")
+                throw new Exception("Selecting CUDA again must keep TensorRT-RTX");
+            rtx.BackendAutoFallback = true;
+            rtx.SetDirectMlSelected();
+            if (BackendOf(rtx) != "DirectML")
+                throw new Exception("The automatic fallback writes DirectML");
+            rtx.BackendAutoFallback = false;
+            rtx.SetTensorRtSelected();
+            if (BackendOf(rtx) != "TensorRT-RTX")
+                throw new Exception($"Switching back from the automatic fallback must keep TensorRT-RTX, not {BackendOf(rtx)}");
+            foreach (Action<AnimeJaNaiConf> other in new Action<AnimeJaNaiConf>[] { c => c.UserSelectDirectMl(), c => c.UserSelectVulkan() })
+            {
+                rtx = vm.ReadAnimeJaNaiConf(rtxConf);
+                other(rtx);
+                rtx.UserSelectTensorRt();
+                if (BackendOf(rtx) != "CUDA" || rtx.EngineFallbackRtx)
+                    throw new Exception($"DirectML or Vulkan, then CUDA, is plain CUDA, not {BackendOf(rtx)}");
+            }
+            // the autosaved conf
+            vm.AnimeJaNaiConf.UserSelectTensorRt();
+            vm.AnimeJaNaiConf.EngineFallbackRtx = true;
+            string main = Path.Combine(data, "animejanai.conf");
+            if (!Text(main).Contains("backend=TensorRT-RTX\n"))
+                throw new Exception($"Autosave lost backend=TensorRT-RTX:\n{Text(main)}");
+            vm.AnimeJaNaiConf.UserSelectTensorRt();
+            if (!Text(main).Contains("backend=TensorRT-RTX\n") || vm.ReadAnimeJaNaiConf(main) is not { TensorRtSelected: true, EngineFallbackRtx: true })
+                throw new Exception("The CUDA button must keep the autosaved TensorRT-RTX");
+            vm.AnimeJaNaiConf.UserSelectDirectMl();
+            if (!Text(main).Contains("backend=DirectML\n") || vm.AnimeJaNaiConf.EngineFallbackRtx)
+                throw new Exception($"Autosave lost backend=DirectML:\n{Text(main)}");
+            Console.WriteLine("PASS backend=TensorRT-RTX survives load/save and the CUDA button, and DirectML/Vulkan then CUDA resets it");
         }
         string absent = Path.Combine(data, "backend-absent.conf");
         File.WriteAllText(absent, "[global]\nconfig_version=3\n");
         if (vm.ReadAnimeJaNaiConf(absent).SelectedBackend != Backend.CUDA)
             throw new Exception("An absent backend must read as CUDA");
-        Console.WriteLine("PASS hand-written and older backend values read in any case and are written back as CUDA / DirectML / Vulkan");
+        Console.WriteLine("PASS hand-written and older backend values read in any case and are written back as CUDA / TensorRT-RTX / DirectML / Vulkan");
     }
     // Held-frame reuse: [global] reuse_held_frames, on when absent (the fixture has no key).
     {

@@ -1326,7 +1326,8 @@ chain_2_rife=no";
             animeJaNaiConf.BackendAutoFallback = ParseBool(parser.GetValue("global", "backend_auto_fallback", "no"));
             animeJaNaiConf.ReuseHeldFrames = ParseReuseHeldFrames(parser.GetValue("global", "reuse_held_frames", ""));
             animeJaNaiConf.UseNativeKernels = ParseNative(parser.GetValue("global", "native", ""));
-            switch (ParseBackend(parser.GetValue("global", "backend", "")))
+            string backendValue = parser.GetValue("global", "backend", "");
+            switch (ParseBackend(backendValue))
             {
                 case Backend.DirectML:
                     animeJaNaiConf.SetDirectMlSelected();
@@ -1338,6 +1339,7 @@ chain_2_rife=no";
                     animeJaNaiConf.SetTensorRtSelected();
                     break;
             }
+            animeJaNaiConf.EngineFallbackRtx = IsTensorRtRtx(backendValue);
 
             if (int.TryParse(parser.GetValue("global", "default_slot", ""), out var defaultSlot))
             {
@@ -1563,11 +1565,18 @@ chain_2_rife=no";
         // shim treats as DirectML) or Vulkan (also vk); null when absent or unknown.
         public static Backend? ParseBackend(string? value) => value?.Trim().ToLowerInvariant() switch
         {
-            "cuda" or "cuda-native" or "tensorrt" or "tensorrt-rtx" => Backend.CUDA,
+            "cuda" or "cuda-native" or "tensorrt" => Backend.CUDA,
+            _ when IsTensorRtRtx(value) => Backend.CUDA,
             "directml" or "ncnn" => Backend.DirectML,
             "vulkan" or "vk" => Backend.Vulkan,
             _ => null,
         };
+
+        // backend=TensorRT-RTX (also TensorRT_RTX, TRT-RTX, TRTRTX, in any case): CUDA with TensorRT-RTX
+        // as its engine fallback. Kept as written (AnimeJaNaiConf.EngineFallbackRtx); 0.16.0 has no row
+        // for the fallback.
+        public static bool IsTensorRtRtx(string? value) =>
+            value?.Trim().ToLowerInvariant() is "tensorrt-rtx" or "tensorrt_rtx" or "trt-rtx" or "trtrtx";
 
         // [global] native, read as libaji's conf parser reads it: native unless it says off/no, so an
         // absent key (every conf before this setting) is on.
@@ -1676,7 +1685,7 @@ chain_2_rife=no";
             var parser = new ConfigParser();
 
             parser.SetValue("global", "config_version", CONFIG_VERSION.ToString());
-            parser.SetValue("global", "backend", conf.SelectedBackend.ToString());
+            parser.SetValue("global", "backend", conf.BackendValue);
             parser.SetValue("global", "backend_auto_fallback", conf.BackendAutoFallback ? "yes" : "no");
             parser.SetValue("global", "logging", conf.EnableLogging ? "yes" : "no");
             // Read by the mpv filter through libaji (aji_reuse_held_frames_for_config); absent => on.
@@ -1992,7 +2001,8 @@ chain_2_rife=no";
                     x => x.BalancedSharp,
                     x => x.PerformanceSharp,
                     x => x.GpuSubtitles,
-                    x => x.AutoDisplayRefresh).Subscribe(x =>
+                    x => x.AutoDisplayRefresh,
+                    x => x.EngineFallbackRtx).Subscribe(x =>
                     {
                         Vm?.WriteAnimeJaNaiConf();
                     });
@@ -2278,16 +2288,31 @@ chain_2_rife=no";
             SetTensorRtSelected();
         }
 
+        // Choosing another backend drops the TensorRT-RTX fallback: CUDA chosen again is plain CUDA.
+        // (Not on the CUDA button itself: a click on it while selected unchecks it before its command
+        // runs, so it can't tell a re-click from a change.)
         public void UserSelectDirectMl()
         {
             BackendAutoFallback = false;
+            EngineFallbackRtx = false;
             SetDirectMlSelected();
         }
 
         public void UserSelectVulkan()
         {
             BackendAutoFallback = false;
+            EngineFallbackRtx = false;
             SetVulkanSelected();
+        }
+
+        // The conf said backend=TensorRT-RTX: CUDA (the same button) with TensorRT-RTX as its engine
+        // fallback, written back as TensorRT-RTX. Kept through the automatic DirectML fallback and back.
+        private bool _engineFallbackRtx;
+        [DataMember]
+        public bool EngineFallbackRtx
+        {
+            get => _engineFallbackRtx;
+            set => this.RaiseAndSetIfChanged(ref _engineFallbackRtx, value);
         }
 
         private bool _backendAutoFallback;
@@ -2310,6 +2335,9 @@ chain_2_rife=no";
 
         // Written as [global] backend=. TensorRtSelected (kept under that name for saved profiles) is CUDA.
         public Backend SelectedBackend => VulkanSelected ? Backend.Vulkan : DirectMlSelected ? Backend.DirectML : Backend.CUDA;
+
+        // The [global] backend= value: CUDA is TensorRT-RTX when the conf chose that engine fallback.
+        public string BackendValue => SelectedBackend == Backend.CUDA && EngineFallbackRtx ? "TensorRT-RTX" : SelectedBackend.ToString();
 
         // The GPU choice per backend, "" for Auto. [global] gpu_tensorrt is a Vulkan/CUDA device
         // UUID and gpu_directml a D3D11 adapter's PCI slot (pci:bb:dd.f, or its name when Windows
