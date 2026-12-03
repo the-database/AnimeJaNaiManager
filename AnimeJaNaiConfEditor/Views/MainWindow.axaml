@@ -315,13 +315,13 @@
               <ContentControl Classes="hint" Content="Upscaling Backend">
                 <ToolTip.Tip>
                   <StackPanel Spacing="6">
-                    <TextBlock TextWrapping="Wrap"><Bold>TensorRT</Bold>: Fastest option but NVIDIA only. Supports fp16 and fp32 ONNX models. fp16 models are recommended for faster performance and reduced VRAM usage without any loss in quality. The initial engine generation may require several minutes but only needs to be done once.</TextBlock>
-                    <TextBlock TextWrapping="Wrap"><Bold>DirectML</Bold>: Compatible with NVIDIA, AMD, and Intel GPUs but slower than TensorRT.</TextBlock>
+                    <TextBlock TextWrapping="Wrap"><Bold>CUDA</Bold>: Fastest option but NVIDIA only. On GeForce RTX 30 and newer GPUs, models run on built-in CUDA kernels; models they can't run (and every model on RTX 20 / GTX 16 series GPUs) run on TensorRT engines, from the TensorRT component. Supports fp16 and fp32 ONNX models. fp16 models are recommended for faster performance and reduced VRAM usage without any loss in quality. A TensorRT engine takes several minutes to build the first time but only needs to be built once.</TextBlock>
+                    <TextBlock TextWrapping="Wrap"><Bold>DirectML</Bold>: Compatible with NVIDIA, AMD, and Intel GPUs but slower than CUDA.</TextBlock>
                     <TextBlock TextWrapping="Wrap" IsVisible="{Binding VulkanAvailable}"><Bold>Vulkan (beta)</Bold>: Native kernels on Vulkan, for AMD and Intel GPUs: faster than DirectML on the same GPU. On Windows, models it has no kernels for run on DirectML.</TextBlock>
                   </StackPanel>
                 </ToolTip.Tip>
               </ContentControl>
-              <ToggleButton IsChecked="{Binding AnimeJaNaiConf.TensorRtSelected}" Content="TensorRT" Command="{Binding AnimeJaNaiConf.UserSelectTensorRt}" IsEnabled="{Binding TrtSelectable}" />
+              <ToggleButton IsChecked="{Binding AnimeJaNaiConf.TensorRtSelected}" Content="CUDA" Command="{Binding AnimeJaNaiConf.UserSelectTensorRt}" IsEnabled="{Binding CudaSelectable}" />
               <ToggleButton IsChecked="{Binding AnimeJaNaiConf.DirectMlSelected}" Content="DirectML" Command="{Binding AnimeJaNaiConf.UserSelectDirectMl}" IsVisible="{Binding DirectMlAvailable}" />
               <ToggleButton IsChecked="{Binding AnimeJaNaiConf.VulkanSelected}" Content="Vulkan (beta)" Command="{Binding AnimeJaNaiConf.UserSelectVulkan}" IsVisible="{Binding VulkanAvailable}" />
             </StackPanel>
@@ -329,7 +329,7 @@
             <StackPanel Classes="row" IsVisible="{Binding GpuChoiceVisible}">
               <ContentControl Classes="hint" Content="GPU">
                 <ToolTip.Tip>
-                  <TextBlock TextWrapping="Wrap">The GPU that upscales and shows the video. Auto picks the graphics card: on TensorRT, the GPU the player renders on; on DirectML, the GPU Windows ranks for high performance. Choose one when this PC has more than one GPU and Auto picks the wrong one. Integrated graphics are listed last and upscale much slower than a graphics card. A GPU set in mpv.conf (<Run FontFamily="Consolas">vulkan-device</Run> or <Run FontFamily="Consolas">d3d11-adapter</Run>) takes precedence.</TextBlock>
+                  <TextBlock TextWrapping="Wrap">The GPU that upscales and shows the video. Auto picks the graphics card: on CUDA, the GPU the player renders on; on DirectML, the GPU Windows ranks for high performance. Choose one when this PC has more than one GPU and Auto picks the wrong one. Integrated graphics are listed last and upscale much slower than a graphics card. A GPU set in mpv.conf (<Run FontFamily="Consolas">vulkan-device</Run> or <Run FontFamily="Consolas">d3d11-adapter</Run>) takes precedence.</TextBlock>
                 </ToolTip.Tip>
               </ContentControl>
               <ui:FAComboBox MinWidth="260" ItemsSource="{Binding GpuChoices}" SelectedIndex="{Binding SelectedGpuChoiceIndex, Mode=TwoWay}" IsEnabled="{Binding GpuChoiceEnabled}" />
@@ -395,8 +395,8 @@
               <CheckBox IsChecked="{Binding AnimeJaNaiConf.ReuseHeldFrames}" Content="Reuse upscales of unchanged frames" />
             </ContentControl>
 
-            <ContentControl Classes="hint" ToolTip.Tip="On RTX 30 and newer GPUs, models run on built-in GPU kernels instead of TensorRT engines: faster, and a new profile plays without waiting for an engine to build. Turn this off to use TensorRT for every model, for example if a model looks wrong or fails to play. Applies to the TensorRT and TensorRT-RTX backends. On by default; restart the player after changing this setting.">
-              <CheckBox IsChecked="{Binding AnimeJaNaiConf.UseNativeKernels}" Content="Use native GPU kernels" />
+            <ContentControl Classes="hint" ToolTip.Tip="On RTX 30 and newer GPUs, models run on built-in GPU kernels instead of TensorRT engines: faster, and a new profile plays without waiting for an engine to build. Turn this off to use TensorRT for every model, for example if a model looks wrong or fails to play. Applies to the CUDA backend, and needs the TensorRT component (without it the built-in kernels run every model). On by default; restart the player after changing this setting.">
+              <CheckBox IsChecked="{Binding AnimeJaNaiConf.UseNativeKernels}" Content="Use native GPU kernels" IsEnabled="{Binding NativeKernelsToggleEnabled}" />
             </ContentControl>
 
             <ContentControl Classes="hint">

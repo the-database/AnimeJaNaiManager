@@ -150,9 +150,16 @@ try
     // The view model: built while nothing uses the store, so its startup checks finish at once.
     var vm = new MainWindowViewModel();
     Check(!vm.ShowStorage && vm.Storage is null, "nothing to show");
-    // (no TensorRT anywhere yet, so on Windows it switched to DirectML: back to the fixture's TensorRT)
-    vm.AnimeJaNaiConf.BackendAutoFallback = false;
-    vm.AnimeJaNaiConf.SetTensorRtSelected();
+    // no TensorRT anywhere, but no GPU report either (no updater): nothing is decided, CUDA stays
+    Check(vm.CudaState == CudaState.Unknown && vm.ComponentManager.GpuNvidia is null, "no GPU report");
+    Check(vm.AnimeJaNaiConf.TensorRtSelected && !vm.AnimeJaNaiConf.BackendAutoFallback && vm.CudaSelectable && vm.BackendNotice == "",
+        "no GPU report: the backend stays, notice: " + vm.BackendNotice);
+    // from here an RTX 3080 (the updater's report); the player has no built-in CUDA kernels yet
+    static TensorRtGpuReport Gpu(string sm) => new(true, "NVIDIA GeForce Test", [("NVIDIA GeForce Test", "5a57ccea-430c-db57-6b2e-a4e89f017fe0")], [])
+    {
+        Computes = [TensorRtGpus.ParseSm(sm)!.Value],
+    };
+    vm.ComponentManager.ApplyGpuReport(Gpu("sm86"));
 
     // The install's TensorRT is in the store (aji-runtime.json names a pack there), which is missing.
     StoreLocation.AjiRuntimeOverride = fakeTool;
@@ -179,6 +186,15 @@ try
         vm.RefreshComponentAwareness();
         Check(vm.AnimeJaNaiConf.TensorRtSelected, "a missing store switched the backend");
         Check(vm.BackendNotice.Contains(@"F:\aji isn't available") && vm.BackendNotice.Contains("Components > Storage"), "notice: " + vm.BackendNotice);
+        // TensorRT only looks missing, so even with the built-in kernels on an RTX 3080 it isn't
+        // NativeOnly: "Use native GPU kernels" (which needs TensorRT) stays available
+        string ajiCudaHere = Path.Combine(inference, OperatingSystem.IsWindows() ? "aji_cuda.dll" : "libaji_cuda.so");
+        File.WriteAllText(ajiCudaHere, "x");
+        vm.RefreshComponentAwareness();
+        Check(vm.CudaState == CudaState.Full && vm.NativeKernelsToggleEnabled && vm.CudaSelectable && vm.AnimeJaNaiConf.TensorRtSelected,
+            $"a missing store with aji_cuda: {vm.CudaState}, checkbox {(vm.NativeKernelsToggleEnabled ? "on" : "off")}");
+        Check(vm.BackendNotice.Contains(@"F:\aji isn't available") && !vm.BackendNotice.Contains(TensorRtGpus.NativeOnlyNotice), "notice: " + vm.BackendNotice);
+        File.Delete(ajiCudaHere);
         // once the store is back at the default path but empty (after a reset), TensorRT really is missing
         vm.Storage = new StoreLocation.Info(storeRoot, false, null, true);
         vm.RefreshComponentAwareness();
@@ -190,6 +206,90 @@ try
             vm.AnimeJaNaiConf.SetTensorRtSelected();
         }
         Console.WriteLine("PASS a missing store keeps the backend");
+    }
+
+    // What CUDA can do here decides the backend: the GPU, TensorRT and the built-in CUDA kernels.
+    // Windows falls back to DirectML (and back again); Linux has no DirectML and only says why.
+    {
+        bool windows = OperatingSystem.IsWindows();
+        string ajiCuda = Path.Combine(inference, windows ? "aji_cuda.dll" : "libaji_cuda.so");
+        string nvinfer = Path.Combine(trtPack, windows ? "nvinfer_11.dll" : "libnvinfer.so.11");
+        void Cuda()
+        {
+            vm.AnimeJaNaiConf.BackendAutoFallback = false;
+            vm.AnimeJaNaiConf.SetTensorRtSelected();
+            vm.RefreshComponentAwareness();
+        }
+        void Fallback()
+        {
+            vm.AnimeJaNaiConf.BackendAutoFallback = true;
+            vm.AnimeJaNaiConf.SetDirectMlSelected();
+            vm.RefreshComponentAwareness();
+        }
+
+        // RTX 30 without TensorRT, the built-in kernels installed: CUDA stays, with the notice
+        File.WriteAllText(ajiCuda, "x");
+        Cuda();
+        Check(vm.CudaState == CudaState.NativeOnly && vm.AnimeJaNaiConf.TensorRtSelected && vm.CudaSelectable, "NativeOnly: CUDA stays");
+        Check(vm.BackendNotice == TensorRtGpus.NativeOnlyNotice, "NativeOnly: notice " + vm.BackendNotice);
+        Check(!vm.NativeKernelsToggleEnabled, "NativeOnly: native=off can't do anything, so the checkbox is off-limits");
+        // a DirectML fallback from before (no TensorRT then) switches back
+        Fallback();
+        Check(vm.AnimeJaNaiConf.TensorRtSelected && !vm.AnimeJaNaiConf.BackendAutoFallback, "NativeOnly: the DirectML fallback switches back to CUDA");
+        if (windows)
+            Check(vm.BackendNotice.Contains("switched back to CUDA") && vm.BackendNotice.EndsWith(TensorRtGpus.NativeOnlyNotice), "switched back: " + vm.BackendNotice);
+        if (windows)
+        {
+            // DirectML the user chose stays, and the CUDA notice isn't theirs
+            vm.AnimeJaNaiConf.UserSelectDirectMl();
+            vm.RefreshComponentAwareness();
+            Check(vm.AnimeJaNaiConf.DirectMlSelected && vm.BackendNotice == "", "NativeOnly, DirectML chosen: stays, notice " + vm.BackendNotice);
+        }
+
+        // RTX 20 / GTX 16 series without TensorRT: CUDA needs the TensorRT component
+        vm.ComponentManager.ApplyGpuReport(Gpu("sm75"));
+        Cuda();
+        Check(vm.CudaState == CudaState.NeedsTensorRt && vm.NativeKernelsToggleEnabled, "RTX 20 without TensorRT: needs it");
+        Check(vm.BackendNotice.Contains("CUDA upscaling on this GPU needs the TensorRT component"), "RTX 20: notice " + vm.BackendNotice);
+        if (windows)
+            Check(vm.AnimeJaNaiConf.DirectMlSelected && vm.AnimeJaNaiConf.BackendAutoFallback && !vm.CudaSelectable &&
+                  vm.BackendNotice.StartsWith("Switched to DirectML: "), "RTX 20 without TensorRT: DirectML, switching back by itself");
+        else
+            Check(vm.AnimeJaNaiConf.TensorRtSelected && vm.CudaSelectable, "Linux: no DirectML to switch to");
+
+        // TensorRT installed: everything runs, and the fallback switches back
+        Directory.CreateDirectory(trtPack);
+        File.WriteAllText(nvinfer, "x");
+        if (windows)
+        {
+            vm.RefreshComponentAwareness();
+            Check(vm.CudaState == CudaState.Full && vm.AnimeJaNaiConf.TensorRtSelected && !vm.AnimeJaNaiConf.BackendAutoFallback &&
+                  vm.BackendNotice == "TensorRT is installed — the backend has switched back to CUDA.", "Full: switched back, notice " + vm.BackendNotice);
+        }
+        Cuda();
+        Check(vm.CudaState == CudaState.Full && vm.CudaSelectable && vm.NativeKernelsToggleEnabled && vm.BackendNotice == "", "Full: notice " + vm.BackendNotice);
+        File.Delete(nvinfer);
+
+        // only a GPU too old for CUDA, and no NVIDIA GPU at all
+        vm.ComponentManager.ApplyGpuReport(new TensorRtGpuReport(false, "", [], ["NVIDIA GeForce GTX 1080 (compute 6.1)"]));
+        Cuda();
+        Check(vm.CudaState == CudaState.TooOld && vm.BackendNotice.Contains("GTX 1080 (compute 6.1) is too old"), "too old: notice " + vm.BackendNotice);
+        if (windows)
+            Check(vm.AnimeJaNaiConf.DirectMlSelected && vm.BackendNotice.StartsWith("Switched to DirectML: CUDA upscaling needs"), "too old: DirectML");
+        vm.ComponentManager.ApplyGpuReport(new TensorRtGpuReport(false, "", [], []));
+        Cuda();
+        Check(vm.CudaState == CudaState.NoNvidia, "no NVIDIA GPU");
+        Check(windows ? vm.AnimeJaNaiConf.DirectMlSelected && vm.BackendNotice == "Switched to DirectML: CUDA requires an NVIDIA GPU."
+                      : vm.BackendNotice.StartsWith("CUDA upscaling needs an NVIDIA GPU."), "no NVIDIA GPU: notice " + vm.BackendNotice);
+
+        // back to the RTX 3080 without built-in kernels and CUDA, as the tests below expect
+        File.Delete(ajiCuda);
+        vm.ComponentManager.ApplyGpuReport(Gpu("sm86"));
+        Cuda();
+        Check(vm.CudaState == CudaState.NeedsTensorRt, "RTX 30, a player without aji_cuda, no TensorRT: needs it");
+        vm.AnimeJaNaiConf.BackendAutoFallback = false;
+        vm.AnimeJaNaiConf.SetTensorRtSelected();
+        Console.WriteLine("PASS what CUDA can do decides the backend, never before the GPU report");
     }
 
     // From here this exe plays the updater and aji-runtime (FakeTools.cs).
@@ -387,6 +487,78 @@ try
         Check(!components.StatusIsError && components.StatusLine == "", "components: success clears it: " + components.StatusLine);
         ComponentManagerViewModel.UpdaterPath = savedUpdater;
         Console.WriteLine("PASS a failed component change stays on screen");
+    }
+
+    // Components: TensorRT the user turned down (the updater's `declined`) isn't "setup needed" and
+    // isn't offered again; an updater without the key declines nothing. The TensorRT runtime's
+    // description follows the GPU: recommended on RTX 30 and newer, required on RTX 20 / GTX 16.
+    {
+        string savedUpdater = ComponentManagerViewModel.UpdaterPath;
+        ComponentManagerViewModel.UpdaterPath = self;
+        // runtimeOnly: only trt-runtime carries the mark (the builder pack is still preselected);
+        // rife: a pack outside the TensorRT group, preselected on a copy that never managed components
+        void Components(string sm, string name, bool? declined, bool runtimeOnly = false, bool rife = false)
+        {
+            var packs = new List<Dictionary<string, object>>();
+            foreach (var pack in new[] { "trt-runtime", $"trt-{sm}" })
+            {
+                bool marked = !runtimeOnly || pack == "trt-runtime";
+                var p = new Dictionary<string, object> { ["name"] = pack, ["bytes"] = 1_000_000_000L, ["installed"] = false, ["recommended"] = true,
+                                                         ["preselect"] = !(marked && declined == true) };
+                if (declined is bool d && marked)
+                    p["declined"] = d;
+                packs.Add(p);
+            }
+            if (rife)
+                packs.Add(new Dictionary<string, object> { ["name"] = "rife", ["bytes"] = 462444571L, ["installed"] = false, ["recommended"] = false, ["preselect"] = true });
+            File.WriteAllText(Path.Combine(fakeDir, "components.json"), JsonSerializer.Serialize(new
+            {
+                package_version = "3.13.0", version_mismatch = (string?)null,
+                gpu = new { nvidia = true, sm, name }, gpus = new[] { new { name, uuid = "5a57ccea-430c-db57-6b2e-a4e89f017fe0" } },
+                unsupported_gpus = Array.Empty<object>(), packs, notes = Array.Empty<string>(),
+            }));
+        }
+        var components = new ComponentManagerViewModel();
+
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        await components.RefreshAsync();
+        Check(components.SetupNeeded && components.MissingPreselected.Count == 2 && components.Packs.All(p => !p.Declined), "no declined key: setup needed");
+        Check(components.NvidiaComputes.SequenceEqual([(8, 6)]), "the GPU's generation");
+        Check(components.Packs[0].Description == "Recommended for NVIDIA GeForce RTX 3080. Runs the models the built-in CUDA kernels can't.",
+            "RTX 30: " + components.Packs[0].Description);
+
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: false);
+        await components.RefreshAsync();
+        Check(components.SetupNeeded, "declined: false: setup needed");
+
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: true);
+        await components.RefreshAsync();
+        Check(components.Packs.Count == 2 && components.Packs.All(p => p.Declined && p.HighlightRecommended), "declined: still listed and recommended");
+        Check(!components.SetupNeeded && components.MissingPreselected.Count == 0, "declined: no setup needed, nothing offered");
+
+        // TensorRT is one choice: a declined trt-runtime declines its builder packs too, even
+        // unmarked and preselected; packs outside the group are still offered
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: true, runtimeOnly: true, rife: true);
+        await components.RefreshAsync();
+        Check(components.Packs.Where(p => p.Name.StartsWith("trt-")).All(p => p.Declined) && !components.Packs.Single(p => p.Name == "rife").Declined,
+            "only trt-runtime marked: the TensorRT group is declined, RIFE isn't");
+        Check(!components.SetupNeeded, "only trt-runtime marked: no setup needed");
+        Check(components.MissingPreselected.Select(p => p.Name).SequenceEqual(["rife"]), "only trt-runtime marked: only RIFE offered: " +
+            string.Join(", ", components.MissingPreselected.Select(p => p.Name)));
+        // a declined builder pack alone doesn't decline the runtime
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(fakeDir, "components.json")))!;
+        json["packs"]![1]!["declined"] = true;
+        File.WriteAllText(Path.Combine(fakeDir, "components.json"), json.ToJsonString());
+        await components.RefreshAsync();
+        Check(components.SetupNeeded && !components.Packs[0].Declined && components.Packs[1].Declined, "only the builder pack declined: the runtime is still setup needed");
+
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: null);
+        await components.RefreshAsync();
+        Check(components.Packs[0].Description.StartsWith("Required for NVIDIA upscaling on NVIDIA GeForce RTX 2060 (RTX 20 / GTX 16 series); without it "),
+            "RTX 20: " + components.Packs[0].Description);
+        ComponentManagerViewModel.UpdaterPath = savedUpdater;
+        Console.WriteLine("PASS declined TensorRT isn't setup needed; the description follows the GPU");
     }
 
     // back to the state the integration test below expects: no updater, aji-runtime.json in place

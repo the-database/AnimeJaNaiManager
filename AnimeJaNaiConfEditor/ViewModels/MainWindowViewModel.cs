@@ -75,7 +75,11 @@ namespace AnimeJaNaiConfEditor.ViewModels
         // mode), else in the inference folder.
         public static bool TrtOnDisk() => Services.RuntimePacks.TrtInstalled(Path.Combine(DataDir, "inference"));
 
-        // DirectML (D3D12) is Windows-only; on Linux TensorRT is the only backend.
+        // libaji's built-in CUDA kernels (aji_cuda.dll / libaji_cuda.so in the inference folder), which
+        // run without TensorRT on compute 8.0+.
+        public static bool CudaNativeOnDisk() => Services.RuntimePacks.CudaNativeInstalled(Path.Combine(DataDir, "inference"));
+
+        // DirectML (D3D12) is Windows-only; on Linux CUDA, or Vulkan where the engine has it.
         public bool DirectMlAvailable => OperatingSystem.IsWindows();
         // Vulkan (libaji's native kernels on Vulkan, opt-in). On Windows it runs on DirectML's
         // D3D11 frame pipeline, models without Vulkan kernels on DirectML itself; on Linux on the
@@ -123,12 +127,28 @@ namespace AnimeJaNaiConfEditor.ViewModels
         public static bool TemporalFixOnDisk() =>
             TemporalFixStrengths.All(s => TemporalFixModelOnDisk(s) != null);
 
-        private bool _trtSelectable = true;
-        public bool TrtSelectable
+        private bool _cudaSelectable = true;
+        public bool CudaSelectable
         {
-            get => _trtSelectable;
-            set => this.RaiseAndSetIfChanged(ref _trtSelectable, value);
+            get => _cudaSelectable;
+            set => this.RaiseAndSetIfChanged(ref _cudaSelectable, value);
         }
+
+        // What CUDA can do here (Services.TensorRtGpus.State), from the last component refresh.
+        private Services.CudaState _cudaState = Services.CudaState.Unknown;
+        public Services.CudaState CudaState
+        {
+            get => _cudaState;
+            private set
+            {
+                this.RaiseAndSetIfChanged(ref _cudaState, value);
+                this.RaisePropertyChanged(nameof(NativeKernelsToggleEnabled));
+            }
+        }
+
+        // native=off means "TensorRT for every model", which needs TensorRT: without it libaji
+        // ignores the key, so the checkbox can't change anything.
+        public bool NativeKernelsToggleEnabled => CudaState != Services.CudaState.NativeOnly;
 
         private string _backendNotice = "";
         public string BackendNotice
@@ -157,54 +177,73 @@ namespace AnimeJaNaiConfEditor.ViewModels
             set => this.RaiseAndSetIfChanged(ref _temporalFixMissing, value);
         }
 
+        // Without TensorRT, CUDA can't run on this GPU (RTX 20 / GTX 16 series, or a player without the
+        // built-in CUDA kernels).
+        private const string NeedsTensorRtNotice =
+            "CUDA upscaling on this GPU needs the TensorRT component — install it from the Components tab.";
+
         public void RefreshComponentAwareness()
         {
             bool trtInstalled = TrtOnDisk();
-            bool? nvidia = ComponentManager.GpuNvidia;
-            bool trtUsable = trtInstalled && nvidia != false;
-            TrtSelectable = trtUsable;
-
             // TensorRT in the pack store looks missing while the store's folder is (an unplugged
             // drive), and until the store's location has been read. That isn't "not installed", so
             // the backend stays as it is. A copy with nothing in its store yet really is missing it.
             bool storeUnknownOrMissing = !trtInstalled && (_storageRead ? StorageMissing : StoreLocation.UsedBy(RootDir, DataDir));
+
+            // What CUDA can do here: the GPUs (from the component refresh), TensorRT, and libaji's
+            // built-in CUDA kernels. Unknown until the GPU report arrives: nothing is decided on that.
+            // TensorRT that only looks missing (above) counts as installed: not NativeOnly.
+            var state = Services.TensorRtGpus.State(ComponentManager.GpuNvidia, ComponentManager.NvidiaComputes,
+                ComponentManager.TensorRtTooOld.Count > 0, trtInstalled || storeUnknownOrMissing, CudaNativeOnDisk());
+            CudaState = state;
+            bool cudaUsable = state is Services.CudaState.Full or Services.CudaState.NativeOnly;
+            CudaSelectable = cudaUsable || state == Services.CudaState.Unknown;
             // whether the section shows depends on the GPU, which arrives with a component refresh
             this.RaisePropertyChanged(nameof(ShowStorage));
 
             string notice = "";
             if (storeUnknownOrMissing)
             {
-                TrtSelectable = true;
+                CudaSelectable = true;
                 if (StorageMissing)
                     notice = StoreLocation.MissingMessage(StorageFolderText);
             }
             else if (!DirectMlAvailable)
             {
-                // Linux has no DirectML: TensorRT, or Vulkan where the engine has it
-                TrtSelectable = true;
+                // Linux has no DirectML: CUDA, or Vulkan where the engine has it
+                CudaSelectable = true;
                 if (AnimeJaNaiConf?.DirectMlSelected == true || (AnimeJaNaiConf?.VulkanSelected == true && !VulkanInstalled()))
                 {
                     AnimeJaNaiConf.BackendAutoFallback = false;
                     AnimeJaNaiConf.SetTensorRtSelected();
                 }
-                if (AnimeJaNaiConf?.VulkanSelected == true)
-                    notice = "";
-                else if (nvidia == false && ComponentManager.TensorRtTooOld.Count > 0)
-                    notice = Services.TensorRtGpus.TooOldNotice(ComponentManager.TensorRtTooOld) +
-                        (VulkanInstalled() ? " Select Vulkan to upscale on it." : " Upscaling on Linux needs TensorRT.");
-                else if (!trtInstalled)
-                    notice = "TensorRT is not installed - install it from the Components tab.";
+                string vulkan = VulkanInstalled() ? " Select Vulkan to upscale on it." : "";
+                notice = AnimeJaNaiConf?.VulkanSelected == true ? "" : state switch
+                {
+                    Services.CudaState.TooOld => Services.TensorRtGpus.TooOldNotice(ComponentManager.TensorRtTooOld) +
+                        (vulkan.Length > 0 ? vulkan : " Upscaling on Linux needs a newer NVIDIA GPU."),
+                    Services.CudaState.NoNvidia => "CUDA upscaling needs an NVIDIA GPU." + vulkan,
+                    Services.CudaState.NeedsTensorRt => NeedsTensorRtNotice + vulkan,
+                    Services.CudaState.NativeOnly => Services.TensorRtGpus.NativeOnlyNotice,
+                    _ => "",
+                };
             }
-            else if (trtUsable && AnimeJaNaiConf != null && AnimeJaNaiConf.DirectMlSelected &&
-                AnimeJaNaiConf.BackendAutoFallback)
+            else if (cudaUsable)
             {
-                // TensorRT is the natural path on NVIDIA: the DirectML selection was
-                // only our fallback, so installing TensorRT completes the setup
-                AnimeJaNaiConf.BackendAutoFallback = false;
-                AnimeJaNaiConf.SetTensorRtSelected();
-                notice = "TensorRT is installed — the backend has switched back to TensorRT.";
+                if (AnimeJaNaiConf != null && AnimeJaNaiConf.DirectMlSelected && AnimeJaNaiConf.BackendAutoFallback)
+                {
+                    // CUDA is the natural path on NVIDIA: the DirectML selection was only our
+                    // fallback, so CUDA being able to run here completes the setup
+                    AnimeJaNaiConf.BackendAutoFallback = false;
+                    AnimeJaNaiConf.SetTensorRtSelected();
+                    notice = state == Services.CudaState.Full
+                        ? "TensorRT is installed — the backend has switched back to CUDA."
+                        : "This GPU runs the built-in CUDA kernels — the backend has switched back to CUDA.";
+                }
+                if (state == Services.CudaState.NativeOnly && AnimeJaNaiConf?.TensorRtSelected == true)
+                    notice = (notice + " " + Services.TensorRtGpus.NativeOnlyNotice).Trim();
             }
-            else if (!trtUsable)
+            else if (state != Services.CudaState.Unknown)
             {
                 // a conf pointing at an unusable backend would only fail at playback;
                 // flip it to the engine that ships in every install and say so
@@ -215,13 +254,14 @@ namespace AnimeJaNaiConfEditor.ViewModels
                     AnimeJaNaiConf.SetDirectMlSelected();
                     flipped = "Switched to DirectML: ";
                 }
-                notice = nvidia == false
-                    ? flipped + (ComponentManager.TensorRtTooOld.Count > 0
-                        ? Services.TensorRtGpus.TooOldNotice(ComponentManager.TensorRtTooOld)
-                        : "TensorRT requires an NVIDIA GPU.")
-                    : ComponentManager.TrtPackAvailable
-                        ? flipped + "TensorRT is not installed — install it from the Components tab (recommended for NVIDIA GPUs); the backend switches back automatically once installed."
-                        : flipped + "TensorRT is not installed.";
+                notice = flipped + state switch
+                {
+                    Services.CudaState.TooOld => Services.TensorRtGpus.TooOldNotice(ComponentManager.TensorRtTooOld),
+                    Services.CudaState.NoNvidia => "CUDA requires an NVIDIA GPU.",
+                    _ => ComponentManager.TrtPackAvailable
+                        ? NeedsTensorRtNotice + " The backend switches back automatically once it is installed."
+                        : "CUDA upscaling on this GPU needs the TensorRT component, which isn't installed.",
+                };
             }
             BackendNotice = notice;
             RifeMissing = !RifeOnDisk();
@@ -1287,23 +1327,23 @@ chain_2_rife=no";
             animeJaNaiConf.BackendAutoFallback = ParseBool(parser.GetValue("global", "backend_auto_fallback", "no"));
             animeJaNaiConf.ReuseHeldFrames = ParseReuseHeldFrames(parser.GetValue("global", "reuse_held_frames", ""));
             animeJaNaiConf.UseNativeKernels = ParseNative(parser.GetValue("global", "native", ""));
-            if (Enum.TryParse(parser.GetValue("global", "backend", "TensorRT"), out Backend backend))
+            string backendValue = parser.GetValue("global", "backend", "");
+            switch (ParseBackend(backendValue))
             {
-                switch (backend)
-                {
-                    case Backend.DirectML:
-                    case Backend.NCNN: // retired; the inference shim treats NCNN as DirectML
-                        animeJaNaiConf.SetDirectMlSelected();
-                        break;
-                    case Backend.Vulkan:
-                        animeJaNaiConf.SetVulkanSelected();
-                        break;
-                    case Backend.TensorRT:
-                    default:
-                        animeJaNaiConf.SetTensorRtSelected();
-                        break;
-                }
+                case Backend.DirectML:
+                    animeJaNaiConf.SetDirectMlSelected();
+                    break;
+                case Backend.Vulkan:
+                    animeJaNaiConf.SetVulkanSelected();
+                    break;
+                default: // CUDA, also when absent or unknown (as libaji treats an unknown backend)
+                    animeJaNaiConf.SetTensorRtSelected();
+                    break;
             }
+            // TensorRT-RTX, also while the automatic DirectML fallback stands in for it
+            animeJaNaiConf.EngineFallbackRtx = IsTensorRtRtx(backendValue) ||
+                (animeJaNaiConf.BackendAutoFallback && animeJaNaiConf.SelectedBackend != Backend.CUDA &&
+                 IsTensorRtRtx(parser.GetValue("global", "backend_auto_fallback_from", "")));
 
             if (int.TryParse(parser.GetValue("global", "default_slot", ""), out var defaultSlot))
             {
@@ -1524,6 +1564,24 @@ chain_2_rife=no";
             return !(v == "no" || v == "off" || v == "false" || v == "0");
         }
 
+        // [global] backend=, in any case: CUDA (also cuda-native, and the older TensorRT and TensorRT-RTX
+        // names, which run the same CUDA backend), DirectML (also the retired NCNN, which the inference
+        // shim treats as DirectML) or Vulkan (also vk); null when absent or unknown.
+        public static Backend? ParseBackend(string? value) => value?.Trim().ToLowerInvariant() switch
+        {
+            "cuda" or "cuda-native" or "tensorrt" => Backend.CUDA,
+            _ when IsTensorRtRtx(value) => Backend.CUDA,
+            "directml" or "ncnn" => Backend.DirectML,
+            "vulkan" or "vk" => Backend.Vulkan,
+            _ => null,
+        };
+
+        // backend=TensorRT-RTX (also TensorRT_RTX, TRT-RTX, TRTRTX, in any case): CUDA with TensorRT-RTX
+        // as its engine fallback. Kept as written (AnimeJaNaiConf.EngineFallbackRtx); 0.16.0 has no row
+        // for the fallback.
+        public static bool IsTensorRtRtx(string? value) =>
+            value?.Trim().ToLowerInvariant() is "tensorrt-rtx" or "tensorrt_rtx" or "trt-rtx" or "trtrtx";
+
         // [global] native, read as libaji's conf parser reads it: native unless it says off/no, so an
         // absent key (every conf before this setting) is on.
         public static bool ParseNative(string? value)
@@ -1631,12 +1689,18 @@ chain_2_rife=no";
             var parser = new ConfigParser();
 
             parser.SetValue("global", "config_version", CONFIG_VERSION.ToString());
-            parser.SetValue("global", "backend", conf.SelectedBackend.ToString());
+            parser.SetValue("global", "backend", conf.BackendValue);
             parser.SetValue("global", "backend_auto_fallback", conf.BackendAutoFallback ? "yes" : "no");
+            // What the automatic fallback stands in for, when that isn't plain CUDA: switching back
+            // after a restart restores it. Only while the fallback is on.
+            if (conf.BackendAutoFallback && conf.EngineFallbackRtx && conf.SelectedBackend != Backend.CUDA)
+            {
+                parser.SetValue("global", "backend_auto_fallback_from", "TensorRT-RTX");
+            }
             parser.SetValue("global", "logging", conf.EnableLogging ? "yes" : "no");
             // Read by the mpv filter through libaji (aji_reuse_held_frames_for_config); absent => on.
             parser.SetValue("global", "reuse_held_frames", conf.ReuseHeldFrames ? "yes" : "no");
-            // Read by libaji (TensorRT and TensorRT-RTX backends); absent => on.
+            // Read by libaji (the CUDA backend, with TensorRT installed); absent => on.
             parser.SetValue("global", "native", conf.UseNativeKernels ? "on" : "off");
             // Write-minimal: only persist default_slot when the user picked one (absent => the vf
             // line's baked-in Balanced slot applies).
@@ -1947,7 +2011,8 @@ chain_2_rife=no";
                     x => x.BalancedSharp,
                     x => x.PerformanceSharp,
                     x => x.GpuSubtitles,
-                    x => x.AutoDisplayRefresh).Subscribe(x =>
+                    x => x.AutoDisplayRefresh,
+                    x => x.EngineFallbackRtx).Subscribe(x =>
                     {
                         Vm?.WriteAnimeJaNaiConf();
                     });
@@ -2233,16 +2298,31 @@ chain_2_rife=no";
             SetTensorRtSelected();
         }
 
+        // Choosing another backend drops the TensorRT-RTX fallback: CUDA chosen again is plain CUDA.
+        // (Not on the CUDA button itself: a click on it while selected unchecks it before its command
+        // runs, so it can't tell a re-click from a change.)
         public void UserSelectDirectMl()
         {
             BackendAutoFallback = false;
+            EngineFallbackRtx = false;
             SetDirectMlSelected();
         }
 
         public void UserSelectVulkan()
         {
             BackendAutoFallback = false;
+            EngineFallbackRtx = false;
             SetVulkanSelected();
+        }
+
+        // The conf said backend=TensorRT-RTX: CUDA (the same button) with TensorRT-RTX as its engine
+        // fallback, written back as TensorRT-RTX. Kept through the automatic DirectML fallback and back.
+        private bool _engineFallbackRtx;
+        [DataMember]
+        public bool EngineFallbackRtx
+        {
+            get => _engineFallbackRtx;
+            set => this.RaiseAndSetIfChanged(ref _engineFallbackRtx, value);
         }
 
         private bool _backendAutoFallback;
@@ -2263,7 +2343,11 @@ chain_2_rife=no";
             set => this.RaiseAndSetIfChanged(ref _gpuSubtitles, value);
         }
 
-        public Backend SelectedBackend => VulkanSelected ? Backend.Vulkan : DirectMlSelected ? Backend.DirectML : Backend.TensorRT;
+        // Written as [global] backend=. TensorRtSelected (kept under that name for saved profiles) is CUDA.
+        public Backend SelectedBackend => VulkanSelected ? Backend.Vulkan : DirectMlSelected ? Backend.DirectML : Backend.CUDA;
+
+        // The [global] backend= value: CUDA is TensorRT-RTX when the conf chose that engine fallback.
+        public string BackendValue => SelectedBackend == Backend.CUDA && EngineFallbackRtx ? "TensorRT-RTX" : SelectedBackend.ToString();
 
         // The GPU choice per backend, "" for Auto. [global] gpu_tensorrt is a Vulkan/CUDA device
         // UUID and gpu_directml a D3D11 adapter's PCI slot (pci:bb:dd.f, or its name when Windows
@@ -2998,11 +3082,14 @@ chain_2_rife=no";
         }
     }
 
+    // The conf's [global] backend values. TensorRT and NCNN are older names, read (ParseBackend) but
+    // never written: TensorRT is CUDA, NCNN is DirectML.
     public enum Backend
     {
         TensorRT,
         DirectML,
         NCNN,
-        Vulkan
+        Vulkan,
+        CUDA
     }
 }

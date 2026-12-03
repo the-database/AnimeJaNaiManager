@@ -150,11 +150,21 @@ namespace AnimeJaNaiConfEditor.Services
             }
             if (v2 && sub.Measurement == null)
                 throw new InvalidDataException("The v2 benchmark is missing its measurement metadata. Rerun the benchmark.");
+            sub.Backend = CatalogBackend(sub.Backend);
             // Native GPU kernels only exist on the TensorRT backend; the catalog refuses the flag elsewhere.
             if (sub.Measurement != null && !sub.Backend.Equals("TensorRT", StringComparison.OrdinalIgnoreCase))
                 sub.Measurement.NativeKernels = null;
             return sub;
         }
+
+        // The runner writes the conf's backend= as it is. The CUDA backend's names (CUDA, cuda-native,
+        // and TensorRT in any case) are one backend, which the catalog files as "TensorRT": its
+        // measurement.native_kernels says whether the built-in CUDA kernels ran every model.
+        public static string CatalogBackend(string backend) => backend.Trim().ToLowerInvariant() switch
+        {
+            "cuda" or "cuda-native" or "tensorrt" => "TensorRT",
+            _ => backend,
+        };
 
         // Fill in hardware/software context. Everything here is best-effort:
         // a missing field is left blank rather than blocking the submission.
