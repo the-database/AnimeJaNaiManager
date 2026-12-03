@@ -496,15 +496,17 @@ try
         string savedUpdater = ComponentManagerViewModel.UpdaterPath;
         ComponentManagerViewModel.UpdaterPath = self;
         // runtimeOnly: only trt-runtime carries the mark (the builder pack is still preselected);
-        // rife: a pack outside the TensorRT group, preselected on a copy that never managed components
-        void Components(string sm, string name, bool? declined, bool runtimeOnly = false, bool rife = false)
+        // rife: a pack outside the TensorRT group, preselected on a copy that never managed components;
+        // offByDefault: the updater's shape for TensorRT off by default (RTX 30 and newer, not installed)
+        void Components(string sm, string name, bool? declined, bool runtimeOnly = false, bool rife = false, bool offByDefault = false)
         {
             var packs = new List<Dictionary<string, object>>();
             foreach (var pack in new[] { "trt-runtime", $"trt-{sm}" })
             {
                 bool marked = !runtimeOnly || pack == "trt-runtime";
-                var p = new Dictionary<string, object> { ["name"] = pack, ["bytes"] = 1_000_000_000L, ["installed"] = false, ["recommended"] = true,
-                                                         ["preselect"] = !(marked && declined == true) };
+                var p = new Dictionary<string, object> { ["name"] = pack, ["bytes"] = 1_000_000_000L, ["installed"] = false,
+                                                         ["recommended"] = !offByDefault, ["optional"] = offByDefault,
+                                                         ["preselect"] = !offByDefault && !(marked && declined == true) };
                 if (declined is bool d && marked)
                     p["declined"] = d;
                 packs.Add(p);
@@ -520,26 +522,52 @@ try
         }
         var components = new ComponentManagerViewModel();
 
-        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        // RTX 30 and newer: TensorRT is optional and off by default; listed, but not tagged, not setup
+        // needed and not offered by setup
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null, rife: true, offByDefault: true);
         await components.RefreshAsync();
-        Check(components.SetupNeeded && components.MissingPreselected.Count == 2 && components.Packs.All(p => !p.Declined), "no declined key: setup needed");
         Check(components.NvidiaComputes.SequenceEqual([(8, 6)]), "the GPU's generation");
+        Check(components.Packs.Count == 3 && components.Packs.Where(p => p.Name.StartsWith("trt-")).All(p => p.Optional && !p.Recommended && !p.Preselect),
+            "RTX 30: TensorRT is listed as optional");
         Check(components.Packs[0].Description == "Optional on NVIDIA GeForce RTX 3080. Only needed for custom models the built-in CUDA kernels can't run.",
             "RTX 30: " + components.Packs[0].Description);
         Check(components.Packs.All(p => !p.HighlightRecommended && p.StateText == "optional"), "RTX 30: TensorRT is optional, not tagged");
+        Check(!components.SetupNeeded && components.MissingPreselected.Select(p => p.Name).SequenceEqual(["rife"]),
+            "RTX 30: TensorRT isn't setup needed or offered: " + string.Join(", ", components.MissingPreselected.Select(p => p.Name)));
+        // an updater from before `optional` marks those packs recommended: the same here
+        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        var older = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(fakeDir, "components.json")))!;
+        foreach (var pack in older["packs"]!.AsArray())
+            pack!.AsObject().Remove("optional");
+        File.WriteAllText(Path.Combine(fakeDir, "components.json"), older.ToJsonString());
+        await components.RefreshAsync();
+        Check(components.Packs.All(p => p.Optional && !p.Recommended && !p.Preselect && !p.HighlightRecommended) &&
+              !components.SetupNeeded && components.MissingPreselected.Count == 0, "RTX 30, older updater: TensorRT is optional");
+        // installed TensorRT: a missing builder pack is still recommended
+        var installedTrt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(fakeDir, "components.json")))!;
+        installedTrt["packs"]![0]!["installed"] = true;
+        File.WriteAllText(Path.Combine(fakeDir, "components.json"), installedTrt.ToJsonString());
+        await components.RefreshAsync();
+        Check(components.SetupNeeded && components.Packs[1].Recommended && !components.Packs[1].Optional &&
+              components.Packs[1].HighlightText == "recommended for this PC", "RTX 30, TensorRT installed: its builder pack is recommended");
 
-        Components("sm86", "NVIDIA GeForce RTX 3080", declined: false);
+        // RTX 20 / GTX 16 series: TensorRT is required, and the declined mark applies
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: null);
+        await components.RefreshAsync();
+        Check(components.SetupNeeded && components.MissingPreselected.Count == 2 && components.Packs.All(p => !p.Declined), "no declined key: setup needed");
+
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: false);
         await components.RefreshAsync();
         Check(components.SetupNeeded, "declined: false: setup needed");
 
-        Components("sm86", "NVIDIA GeForce RTX 3080", declined: true);
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: true);
         await components.RefreshAsync();
         Check(components.Packs.Count == 2 && components.Packs.All(p => p.Declined && p.Recommended), "declined: still listed and recommended");
         Check(!components.SetupNeeded && components.MissingPreselected.Count == 0, "declined: no setup needed, nothing offered");
 
         // TensorRT is one choice: a declined trt-runtime declines its builder packs too, even
         // unmarked and preselected; packs outside the group are still offered
-        Components("sm86", "NVIDIA GeForce RTX 3080", declined: true, runtimeOnly: true, rife: true);
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: true, runtimeOnly: true, rife: true);
         await components.RefreshAsync();
         Check(components.Packs.Where(p => p.Name.StartsWith("trt-")).All(p => p.Declined) && !components.Packs.Single(p => p.Name == "rife").Declined,
             "only trt-runtime marked: the TensorRT group is declined, RIFE isn't");
@@ -547,7 +575,7 @@ try
         Check(components.MissingPreselected.Select(p => p.Name).SequenceEqual(["rife"]), "only trt-runtime marked: only RIFE offered: " +
             string.Join(", ", components.MissingPreselected.Select(p => p.Name)));
         // a declined builder pack alone doesn't decline the runtime
-        Components("sm86", "NVIDIA GeForce RTX 3080", declined: null);
+        Components("sm75", "NVIDIA GeForce RTX 2060", declined: null);
         var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(fakeDir, "components.json")))!;
         json["packs"]![1]!["declined"] = true;
         File.WriteAllText(Path.Combine(fakeDir, "components.json"), json.ToJsonString());

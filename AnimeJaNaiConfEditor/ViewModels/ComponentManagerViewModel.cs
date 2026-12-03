@@ -19,6 +19,10 @@ namespace AnimeJaNaiConfEditor.ViewModels
         public long Bytes { get; init; }
         public bool Installed { get; init; }
         public bool Recommended { get; init; }
+        // Matched to this PC but off by default (the updater's `optional`): TensorRT on a GPU that
+        // runs the built-in CUDA kernels (RTX 30 and newer) while it isn't installed. Listed, so it
+        // can be installed, but neither recommended nor offered by setup.
+        public bool Optional { get; init; }
         public bool Preselect { get; init; }
         // The user turned this pack down (the updater's `declined`; absent in older updaters): it is
         // not offered by setup again until they install it themselves.
@@ -46,11 +50,11 @@ namespace AnimeJaNaiConfEditor.ViewModels
 
         // accent-tagged in the UI instead of pre-checked: recommendations should
         // be visible, not pre-decided. TensorRT on a GPU that runs the built-in CUDA kernels
-        // (RTX 30 and newer) is optional, so it isn't tagged there.
-        public bool HighlightRecommended => Recommended && !Installed && !(CudaNativeGpu && InTensorRtGroup(Name));
+        // (RTX 30 and newer) is optional (not recommended) until it's installed, so it isn't tagged there.
+        public bool HighlightRecommended => Recommended && !Installed;
 
-        // The tag's text: TensorRT that is tagged is what CUDA needs on this PC (RTX 20 / GTX 16 series).
-        public string HighlightText => InTensorRtGroup(Name) ? "required for this PC" : "recommended for this PC";
+        // The tag's text: TensorRT is what CUDA needs on an RTX 20 / GTX 16 series PC.
+        public string HighlightText => InTensorRtGroup(Name) && !CudaNativeGpu ? "required for this PC" : "recommended for this PC";
 
         public string Title => Name switch
         {
@@ -237,28 +241,39 @@ namespace AnimeJaNaiConfEditor.ViewModels
                         .Where(ComponentItem.InTensorRtGroup));
                 }
 
+                // TensorRT is off by default on a GPU that runs the built-in CUDA kernels (RTX 30 and
+                // newer) until it's installed: the updater says so per pack (`optional`); an updater
+                // from before it marks those packs recommended, so that's worked out here the same way.
+                bool trtInstalled = root.GetProperty("packs").EnumerateArray()
+                    .Any(e => e.GetProperty("name").GetString() == "trt-runtime" && e.GetProperty("installed").GetBoolean());
+
                 Packs.Clear();
                 foreach (var e in root.GetProperty("packs").EnumerateArray())
                 {
+                    string name = e.GetProperty("name").GetString() ?? "";
                     bool installed = e.GetProperty("installed").GetBoolean();
                     bool recommended = e.GetProperty("recommended").GetBoolean();
+                    bool optional = e.TryGetProperty("optional", out var opt)
+                        ? opt.ValueKind == JsonValueKind.True
+                        : cudaNativeGpu && recommended && ComponentItem.InTensorRtGroup(name) && !trtInstalled;
                     var item = new ComponentItem
                     {
-                        Name = e.GetProperty("name").GetString() ?? "",
+                        Name = name,
                         Bytes = e.GetProperty("bytes").GetInt64(),
                         Installed = installed,
-                        Recommended = recommended,
-                        Preselect = e.TryGetProperty("preselect", out var pre)
-                            ? pre.GetBoolean() : installed || recommended,
+                        Recommended = recommended && !optional,
+                        Optional = optional,
+                        Preselect = (e.TryGetProperty("preselect", out var pre)
+                            ? pre.GetBoolean() : installed || recommended) && !(optional && !installed),
                         Declined = declined.Contains(e.GetProperty("name").GetString() ?? ""),
                         GpuName = report.Name,
                         CudaNativeGpu = cudaNativeGpu,
                     };
                     // Only what this machine uses (recommended), has (installed, so a
-                    // full install can be slimmed), or can choose (rife). Kernel packs
+                    // full install can be slimmed), or can choose (optional, rife). Kernel packs
                     // for other GPU generations and the TensorRT stack on non-NVIDIA
                     // boxes are irrelevant here; the updater CLI still lists everything.
-                    if (!item.Installed && !item.Recommended && !item.Preselect &&
+                    if (!item.Installed && !item.Recommended && !item.Optional && !item.Preselect &&
                         item.Name != "rife")
                     {
                         continue;
